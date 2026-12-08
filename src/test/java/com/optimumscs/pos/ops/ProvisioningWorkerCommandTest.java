@@ -50,6 +50,26 @@ class ProvisioningWorkerCommandTest {
         assertThat(out() + err()).doesNotContain(VALUE);
     }
 
+    @Test
+    void inKeyVaultMode_theTwoVaultsReplaceTheFolders_andWrongVaultsAreNamed() {
+        var env = complete();
+        env.remove("PROVISIONING_SECRETS_APP");
+        env.remove("PROVISIONING_SECRETS_WORKER");
+        env.put("APP_SECRETS_SOURCE", "key-vault");
+        assertThat(run(env)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(err()).contains("Not set: APP_SECRETS_APPVAULT, APP_SECRETS_OPSVAULT.");
+
+        env.put("APP_SECRETS_APPVAULT", "kv-pos-prod-app");
+        env.put("APP_SECRETS_OPSVAULT", "kv-pos-prod-app");
+        assertThat(run(env)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(err()).contains("must be two different vaults");
+
+        env.put("APP_SECRETS_SOURCE", "vault");
+        assertThat(run(env)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(err()).contains("APP_SECRETS_SOURCE must be environment or key-vault");
+        assertThat(out() + err()).doesNotContain(VALUE);
+    }
+
     private int run(Map<String, String> env) {
         return ProvisioningWorkerCommand.run(new String[]{"--once"}, env, print(out), print(err));
     }

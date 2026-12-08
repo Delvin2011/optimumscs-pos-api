@@ -10,6 +10,8 @@ import com.optimumscs.pos.tenancy.secrets.FileSecretStore;
 import com.optimumscs.pos.tenancy.secrets.MissingSecretException;
 import com.optimumscs.pos.tenancy.secrets.SecretNames;
 import com.optimumscs.pos.tenancy.secrets.SecretResolver;
+import com.optimumscs.pos.tenancy.secrets.SecretSources;
+import com.optimumscs.pos.tenancy.secrets.SecretStore;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -40,7 +42,9 @@ import java.util.regex.Pattern;
  *   <li>PROVISIONING_SQL_SERVER, PROVISIONING_SQL_PORT (1433), PROVISIONING_SQL_OPTIONS: where new customer databases go,
  *       as the app reaches them; PROVISIONING_SQL_USERNAME, PROVISIONING_SQL_PASSWORD: the provisioner login (creates
  *       databases and logins);</li>
- *   <li>PROVISIONING_SECRETS_APP, PROVISIONING_SECRETS_WORKER: the secret store's two folders (Key Vault in T1-0b);</li>
+ *   <li>PROVISIONING_SECRETS_APP, PROVISIONING_SECRETS_WORKER: the secret store's two folders; AZ-1: with
+ *       APP_SECRETS_SOURCE=key-vault instead APP_SECRETS_APPVAULT and APP_SECRETS_OPSVAULT (Key Vault only:
+ *       {@link SecretSources});</li>
  *   <li>PROVISIONING_COLLATION (SQL_Latin1_General_CP1_CI_AS), PROVISIONING_POLL_SECONDS (5), PROVISIONING_LEASE_SECONDS (300).</li>
  * </ul>
  * Secrets are read from the environment (SECRET_&lt;NAME&gt;, e.g. the stack's own customers' migration logins), then the
@@ -76,9 +80,18 @@ public final class ProvisioningWorkerCommand {
                 return USAGE;
             }
         }
+        SecretSources.Source source;
+        try {
+            source = SecretSources.source(env.get("APP_SECRETS_SOURCE"));
+        } catch (IllegalArgumentException e) {
+            err.println(e.getMessage() + ".");
+            return USAGE;
+        }
+        var keyVault = source == SecretSources.Source.KEY_VAULT;
         var missing = List.of("APP_TENANCY_PLATFORM_URL", "APP_TENANCY_PLATFORM_USERNAME", "APP_TENANCY_PLATFORM_PASSWORD",
-                "PROVISIONING_SQL_SERVER", "PROVISIONING_SQL_USERNAME", "PROVISIONING_SQL_PASSWORD", "PROVISIONING_SECRETS_APP",
-                "PROVISIONING_SECRETS_WORKER").stream().filter(name -> blank(env.get(name))).toList();
+                "PROVISIONING_SQL_SERVER", "PROVISIONING_SQL_USERNAME", "PROVISIONING_SQL_PASSWORD",
+                keyVault ? "APP_SECRETS_APPVAULT" : "PROVISIONING_SECRETS_APP",
+                keyVault ? "APP_SECRETS_OPSVAULT" : "PROVISIONING_SECRETS_WORKER").stream().filter(name -> blank(env.get(name))).toList();
         if (!missing.isEmpty()) {
             err.println("Not set: " + String.join(", ", missing) + ".");
             return USAGE;
@@ -110,18 +123,33 @@ public final class ProvisioningWorkerCommand {
             return USAGE;
         }
 
-        var appFolder = Path.of(env.get("PROVISIONING_SECRETS_APP").trim());
-        var workerFolder = Path.of(env.get("PROVISIONING_SECRETS_WORKER").trim());
-        var files = new FileSecretResolver(List.of(appFolder, workerFolder));
-        SecretResolver secrets = name -> {
-            var variable = SecretNames.environmentVariable(name);
-            var value = env.get(variable);
-            if (value != null && !value.isEmpty()) {
-                return value;
+        SecretResolver secrets;
+        SecretStore store;
+        if (keyVault) {
+            // AZ-1: both vaults, Key Vault only (the provisioner's own password stays PROVISIONING_SQL_PASSWORD).
+            try {
+                var vaults = SecretSources.keyVault(env::get, true);
+                secrets = vaults;
+                store = vaults;
+            } catch (IllegalArgumentException e) {
+                err.println(e.getMessage() + ".");
+                return USAGE;
             }
-            return files.find(name).orElseThrow(() -> new MissingSecretException(name, "environment variable " + variable
-                    + ", or " + files.where(name)));
-        };
+        } else {
+            var appFolder = Path.of(env.get("PROVISIONING_SECRETS_APP").trim());
+            var workerFolder = Path.of(env.get("PROVISIONING_SECRETS_WORKER").trim());
+            var files = new FileSecretResolver(List.of(appFolder, workerFolder));
+            secrets = name -> {
+                var variable = SecretNames.environmentVariable(name);
+                var value = env.get(variable);
+                if (value != null && !value.isEmpty()) {
+                    return value;
+                }
+                return files.find(name).orElseThrow(() -> new MissingSecretException(name, "environment variable " + variable
+                        + ", or " + files.where(name)));
+            };
+            store = new FileSecretStore(appFolder, workerFolder);
+        }
         var settings = new ProvisioningWorker.Settings(server, port, options, env.get("PROVISIONING_SQL_USERNAME"),
                 env.get("PROVISIONING_SQL_PASSWORD"), collation, Duration.ofSeconds(leaseSeconds));
         var id = workerId();
@@ -131,7 +159,7 @@ public final class ProvisioningWorkerCommand {
                     PlatformDatabase.LOCATION).load().migrate();
             var platform = new JdbcTemplate(new DriverManagerDataSource(platformUrl, env.get("APP_TENANCY_PLATFORM_USERNAME"),
                     env.get("APP_TENANCY_PLATFORM_PASSWORD")));
-            worker = new ProvisioningWorker(platform, new FileSecretStore(appFolder, workerFolder), secrets, settings,
+            worker = new ProvisioningWorker(platform, store, secrets, settings,
                     Clock.systemUTC(), id);
         } catch (RuntimeException e) {
             err.println("Failed: the platform database: " + CustomerMigrator.oneLine(e));
