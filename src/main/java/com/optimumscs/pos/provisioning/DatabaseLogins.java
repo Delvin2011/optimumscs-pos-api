@@ -58,18 +58,26 @@ public final class DatabaseLogins {
         }
     }
 
-    /** Creates the login with this password, or sets its password again (connected to master). */
-    public static void createOrReset(Connection master, String login, String password, String defaultDatabase) throws SQLException {
+    /**
+     * Creates the login with this password, or sets its password again (connected to master). AZ-1: on Azure SQL, PASSWORD
+     * only (it takes neither CHECK_POLICY, always on there, nor DEFAULT_DATABASE).
+     */
+    public static void createOrReset(Connection master, String login, String password, String defaultDatabase, boolean azureSql)
+            throws SQLException {
+        try (var st = master.createStatement()) {
+            st.execute(createOrResetSql(login, password, defaultDatabase, azureSql));
+        }
+    }
+
+    static String createOrResetSql(String login, String password, String defaultDatabase, boolean azureSql) {
         checked(login);
         if (password == null || password.length() < 8 || password.indexOf('\'') >= 0) {
             throw new IllegalArgumentException("login " + login + ": not a password the worker made");
         }
         var literal = "N'" + password + "'";
-        try (var st = master.createStatement()) {
-            st.execute("IF SUSER_ID(N'" + login + "') IS NULL CREATE LOGIN [" + login + "] WITH PASSWORD = " + literal
-                    + ", CHECK_POLICY = ON, DEFAULT_DATABASE = [" + defaultDatabase.replace("]", "]]") + "]; "
-                    + "ELSE ALTER LOGIN [" + login + "] WITH PASSWORD = " + literal + ";");
-        }
+        var options = azureSql ? "" : ", CHECK_POLICY = ON, DEFAULT_DATABASE = [" + defaultDatabase.replace("]", "]]") + "]";
+        return "IF SUSER_ID(N'" + login + "') IS NULL CREATE LOGIN [" + login + "] WITH PASSWORD = " + literal + options + "; "
+                + "ELSE ALTER LOGIN [" + login + "] WITH PASSWORD = " + literal + ";";
     }
 
     /** The login's user in this database with its rights, added where missing (connected to the customer database). */

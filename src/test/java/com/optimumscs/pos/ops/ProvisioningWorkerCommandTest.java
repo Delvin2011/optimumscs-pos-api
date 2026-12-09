@@ -45,6 +45,10 @@ class ProvisioningWorkerCommandTest {
         var badServer = complete();
         badServer.put("PROVISIONING_SQL_SERVER", "sql;user=sa");
         assertThat(run(badServer)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        var badPool = complete();
+        badPool.put("PROVISIONING_ELASTIC_POOL", "ep-pos]; DROP DATABASE x");
+        assertThat(run(badPool)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(err()).contains("PROVISIONING_ELASTIC_POOL an elastic pool's name");
         assertThat(ProvisioningWorkerCommand.run(new String[]{"--forever"}, complete(), print(out), print(err)))
                 .isEqualTo(ProvisioningWorkerCommand.USAGE);
         assertThat(out() + err()).doesNotContain(VALUE);

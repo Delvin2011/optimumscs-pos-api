@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * T3-2: the provisioning worker (docs/2026-12-01-customer-management.md). A separate process (the worker command in ops,
@@ -39,10 +40,18 @@ import java.util.Optional;
 public final class ProvisioningWorker {
     public enum Stage { DATABASE, LOGINS, REGISTER, SCHEMA, MIGRATE, FIRST_ADMIN, ACTIVATE }
 
-    /** Where new customer databases go (as the app reaches them), the provisioner login, and the lease. */
+    /**
+     * Where new customer databases go (as the app reaches them), the provisioner login, and the lease. AZ-1: elasticPool, the
+     * Azure SQL elastic pool new databases are created in (required on Azure SQL; null on SQL Server).
+     */
     public record Settings(String serverHost, int serverPort, String connectionOptions, String provisionerUsername,
-                           String provisionerPassword, String collation, Duration lease) {
+                           String provisionerPassword, String collation, Duration lease, String elasticPool) {
     }
+
+    /** AZ-1: what the connection options stored for a customer on Azure SQL always hold (its connections are encrypted). */
+    static final String AZURE_SQL_OPTIONS = "encrypt=true;trustServerCertificate=false;hostNameInCertificate=*.database.windows.net";
+    private static final Pattern AZURE_SQL_OPTION =
+            Pattern.compile("(?i)\\s*(encrypt|trustServerCertificate|hostNameInCertificate)\\s*=.*");
 
     /** What happened to a request. {@code stage}: where it failed (null when it succeeded). */
     public record Handled(long requestId, String slug, Kind kind, boolean succeeded, Stage stage, String message) {
@@ -66,6 +75,7 @@ public final class ProvisioningWorker {
     private final String worker;
     private final CustomerMigrator migrator;
     private StageHook hook = (request, stage) -> { };
+    private Boolean azureSql;
 
     public ProvisioningWorker(JdbcTemplate platform, SecretStore store, SecretResolver secrets, Settings settings, Clock clock,
                               String worker) {
@@ -162,8 +172,17 @@ public final class ProvisioningWorker {
                 rs.next();
                 created = rs.getInt(1) == 1;
             }
+            var pool = elasticPool(azureSql(master), settings.elasticPool());
             if (created) {
-                st.execute("CREATE DATABASE [" + name + "] COLLATE " + settings.collation());
+                st.execute(createDatabase(name, settings.collation(), pool));
+            } else if (pool != null) {
+                try (var rs = st.executeQuery("SELECT o.elastic_pool_name FROM sys.database_service_objectives o "
+                        + "JOIN sys.databases d ON d.database_id = o.database_id WHERE d.name = N'" + name + "'")) {
+                    var actual = rs.next() ? rs.getString(1) : null;
+                    if (!pool.equalsIgnoreCase(actual)) {
+                        throw new StageFailed("database " + name + " is in the elastic pool " + actual + ", not " + pool);
+                    }
+                }
             }
             try (var rs = st.executeQuery("SELECT CAST(DATABASEPROPERTYEX(N'" + name + "', 'Collation') AS nvarchar(128))")) {
                 rs.next();
@@ -172,7 +191,7 @@ public final class ProvisioningWorker {
                     throw new StageFailed("database " + name + " has the collation " + actual + ", not " + settings.collation());
                 }
             }
-            return (created ? "created " : "unchanged: ") + name;
+            return (created ? "created " : "unchanged: ") + name + (pool == null ? "" : " (elastic pool " + pool + ")");
         }
     }
 
@@ -194,7 +213,7 @@ public final class ProvisioningWorker {
                     store.put(login.passwordSecret(), password, login.audience());
                 }
                 secretValues.add(password);
-                DatabaseLogins.createOrReset(master, login.name(), password, database);
+                DatabaseLogins.createOrReset(master, login.name(), password, database, azureSql(master));
                 DatabaseLogins.grant(db, login.name(), login.rights());
             }
         }
@@ -209,7 +228,7 @@ public final class ProvisioningWorker {
         var app = Login.app(slug);
         var migration = Login.migration(slug);
         var outcome = customers.register(new PlatformCustomers.Registration(slug, (String) tenant.get("display_name"), hosts,
-                settings.serverHost(), settings.serverPort(), databaseName(slug), blankToNull(settings.connectionOptions()),
+                settings.serverHost(), settings.serverPort(), databaseName(slug), storedOptions(settings.connectionOptions(), azureSql()),
                 app.loginSecret(), app.passwordSecret(), true, settings.collation(),
                 CustomerStatus.valueOf((String) tenant.get("status")), migration.loginSecret(), migration.passwordSecret()), cut(worker, 100));
         if (outcome.result() == PlatformCustomers.Result.REFUSED) {
@@ -286,6 +305,65 @@ public final class ProvisioningWorker {
             return new Login(databaseName(slug) + "_migrate", slug + "-db-migration-login", slug + "-db-migration-password",
                     SecretStore.Audience.WORKER, DatabaseLogins.Rights.OWNER);
         }
+    }
+
+    /**
+     * AZ-1: CREATE DATABASE, in the elastic pool when there is one (Azure SQL). The name, collation and pool are checked
+     * before (databaseName, the command's patterns), so none can end its bracket.
+     */
+    static String createDatabase(String name, String collation, String pool) {
+        var sql = "CREATE DATABASE [" + name + "] COLLATE " + collation;
+        return pool == null ? sql : sql + " (SERVICE_OBJECTIVE = ELASTIC_POOL(name = [" + pool.replace("]", "]]") + "]))";
+    }
+
+    /** AZ-1: the pool to create in: required on Azure SQL, refused on SQL Server (no pools there). */
+    static String elasticPool(boolean azureSql, String configured) {
+        var pool = blankToNull(configured);
+        if (azureSql && pool == null) {
+            throw new StageFailed("the server is Azure SQL: PROVISIONING_ELASTIC_POOL must name the elastic pool");
+        }
+        if (!azureSql && pool != null) {
+            throw new StageFailed("PROVISIONING_ELASTIC_POOL is set, but the server isn't Azure SQL");
+        }
+        return pool;
+    }
+
+    /**
+     * AZ-1: the connection options stored for the customer (the app's and the migration job's connections to it). On SQL
+     * Server as configured; on Azure SQL the configured ones with {@link #AZURE_SQL_OPTIONS} in place of any encrypt,
+     * trustServerCertificate or hostNameInCertificate.
+     */
+    static String storedOptions(String configured, boolean azureSql) {
+        if (!azureSql) {
+            return blankToNull(configured);
+        }
+        var kept = new ArrayList<String>();
+        for (var option : (configured == null ? "" : configured).split(";")) {
+            if (!option.isBlank() && !AZURE_SQL_OPTION.matcher(option).matches()) {
+                kept.add(option.trim());
+            }
+        }
+        kept.add(AZURE_SQL_OPTIONS);
+        return String.join(";", kept);
+    }
+
+    /** AZ-1: whether the server is Azure SQL Database (engine edition 5); asked once. */
+    private boolean azureSql(Connection master) throws SQLException {
+        if (azureSql == null) {
+            try (var st = master.createStatement(); var rs = st.executeQuery("SELECT CAST(SERVERPROPERTY('EngineEdition') AS int)")) {
+                azureSql = rs.next() && rs.getInt(1) == 5;
+            }
+        }
+        return azureSql;
+    }
+
+    private boolean azureSql() throws SQLException {
+        if (azureSql == null) {
+            try (var master = provisioner("master")) {
+                return azureSql(master);
+            }
+        }
+        return azureSql;
     }
 
     private Customer.DatabaseLocation location(String slug) {
