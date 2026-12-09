@@ -9,6 +9,7 @@ import com.optimumscs.pos.tenancy.secrets.FileSecretResolver;
 import com.optimumscs.pos.tenancy.secrets.MissingSecretException;
 import com.optimumscs.pos.tenancy.secrets.SecretNames;
 import com.optimumscs.pos.tenancy.secrets.SecretResolver;
+import com.optimumscs.pos.tenancy.secrets.SecretSources;
 import com.optimumscs.pos.provisioning.CustomerMigrator;
 import com.optimumscs.pos.provisioning.CustomerMigrator.Result;
 import com.optimumscs.pos.provisioning.QuietFlyway;
@@ -54,7 +55,8 @@ import java.util.regex.Pattern;
  *
  * <p>The platform database: APP_TENANCY_PLATFORM_URL, _USERNAME and _PASSWORD; its own migrations are applied first.
  * Secrets locally: the environment (SECRET_&lt;NAME&gt;, {@link SecretNames}), then (T3-2) the folders of
- * APP_SECRETS_DIRECTORIES; Key Vault in T1-0b. Flyway's own logging is
+ * APP_SECRETS_DIRECTORIES; AZ-1: in Azure (APP_SECRETS_SOURCE=key-vault) the APP and OPS vaults
+ * ({@link SecretSources}). Flyway's own logging is
  * off; nothing printed or stored holds a password, a login or a URL with credentials. Exit codes: 0 every customer
  * updated or unchanged, 2 usage, 3 refused (no such customer, or archived), 4 one or more customers failed or refused.
  */
@@ -108,21 +110,37 @@ public final class MigrateCustomersCommand {
             System.err.println("Set APP_TENANCY_PLATFORM_URL, APP_TENANCY_PLATFORM_USERNAME and APP_TENANCY_PLATFORM_PASSWORD.");
             System.exit(USAGE);
         }
-        // T3-2: a secret not in the environment is then looked for in the folders of APP_SECRETS_DIRECTORIES, where the
-        // provisioning worker stores the logins of the customers it creates.
+        SecretResolver secrets;
+        try {
+            secrets = SecretSources.source(env.get("APP_SECRETS_SOURCE")) == SecretSources.Source.KEY_VAULT
+                    // AZ-1: both vaults (the migration logins are in the OPS vault), Key Vault only.
+                    ? SecretSources.keyVault(env::get, true)
+                    : fromEnvironment(env);
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage() + ".");
+            System.exit(USAGE);
+            return;
+        }
+        System.exit(new MigrateCustomersCommand(env.get("APP_TENANCY_PLATFORM_URL"), env.get("APP_TENANCY_PLATFORM_USERNAME"),
+                env.get("APP_TENANCY_PLATFORM_PASSWORD"), secrets, System.out, System.err, Clock.systemUTC(),
+                System.getProperty("user.name")).run(args));
+    }
+
+    /**
+     * Locally: SECRET_&lt;NAME&gt;, then (T3-2) the folders of APP_SECRETS_DIRECTORIES, where the provisioning worker
+     * stores the logins of the customers it creates.
+     */
+    private static SecretResolver fromEnvironment(java.util.Map<String, String> env) {
         var files = new FileSecretResolver(FileSecretResolver.directories(env.get("APP_SECRETS_DIRECTORIES")));
-        SecretResolver fromEnvironment = name -> {
+        return name -> {
             var variable = SecretNames.environmentVariable(name);
-            var value = System.getenv(variable);
+            var value = env.get(variable);
             if (value != null && !value.isEmpty()) {
                 return value;
             }
             return files.find(name).orElseThrow(() -> new MissingSecretException(name, "environment variable " + variable
                     + (files.directories().isEmpty() ? "" : ", or " + files.where(name))));
         };
-        System.exit(new MigrateCustomersCommand(env.get("APP_TENANCY_PLATFORM_URL"), env.get("APP_TENANCY_PLATFORM_USERNAME"),
-                env.get("APP_TENANCY_PLATFORM_PASSWORD"), fromEnvironment, System.out, System.err, Clock.systemUTC(),
-                System.getProperty("user.name")).run(args));
     }
 
     /** Runs the command; returns the exit code. */

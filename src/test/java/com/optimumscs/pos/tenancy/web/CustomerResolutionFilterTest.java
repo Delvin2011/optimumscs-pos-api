@@ -50,8 +50,77 @@ class CustomerResolutionFilterTest {
         add(5, "oldco", CustomerStatus.ARCHIVED);
         var directory = mock(CustomerDirectory.class);
         when(directory.findByHost(anyString())).thenAnswer(call -> Optional.ofNullable(customers.get((String) call.getArgument(0))));
-        filter = new CustomerResolutionFilter(directory, TRUSTED_PROXY::equals, List.of("localhost", "Backend"),
-                List.of("Admin.POS.localhost"), new ObjectMapper());
+        filter = new CustomerResolutionFilter(directory, request -> TRUSTED_PROXY.equals(request.getRemoteAddr()),
+                List.of("localhost", "Backend"), List.of("Admin.POS.localhost"), new ObjectMapper());
+    }
+
+    @Test
+    void frontDoorOnly_refusesEverythingWithoutTheId_butTheProbesAtTheBackendsOwnAddress() throws Exception {
+        var directory = mock(CustomerDirectory.class);
+        when(directory.findByHost(anyString())).thenAnswer(call -> Optional.ofNullable(customers.get((String) call.getArgument(0))));
+        filter = new CustomerResolutionFilter(directory, request -> "fd-1".equals(request.getHeader("X-Azure-FDID")), true,
+                List.of("localhost", "pos-backend.example.azurecontainerapps.io"), List.of(PORTAL), new ObjectMapper());
+
+        // With the id: the forwarded host picks the customer.
+        var viaFrontDoor = request("pos-backend.example.azurecontainerapps.io", "/orders");
+        viaFrontDoor.addHeader("X-Azure-FDID", "fd-1");
+        viaFrontDoor.addHeader("X-Forwarded-Host", "alpha.pos.localhost");
+        var seen = new AtomicReference<String>();
+        run(viaFrontDoor, (req, res) -> seen.set(CustomerContext.require().slug()));
+        assertThat(seen.get()).isEqualTo("alpha");
+
+        // Without it, or with another: 404 empty on every path and host, a customer's and the portal's included.
+        for (var id : new String[]{null, "fd-2"}) {
+            for (var host : List.of("alpha.pos.localhost", PORTAL, "localhost", "nobody.pos.localhost", "bad host")) {
+                for (var path : List.of("/orders", "/portal/me", "/public/board/today")) {
+                    var direct = request(host, path);
+                    if (id != null) {
+                        direct.addHeader("X-Azure-FDID", id);
+                    }
+                    direct.addHeader("X-Forwarded-Host", "alpha.pos.localhost");
+                    var response = run(direct, (req, res) -> { throw new AssertionError("must not reach the application"); });
+                    assertThat(response.getStatus()).as(id + " " + host + path).isEqualTo(404);
+                    assertThat(response.getContentAsByteArray()).isEmpty();
+                }
+            }
+            // A customer's /health without the id is refused too; the backend's own addresses answer it.
+            assertThat(run(request("alpha.pos.localhost", "/health"), (req, res) -> { }).getStatus()).isEqualTo(404);
+            for (var host : List.of("localhost:8080", "pos-backend.example.azurecontainerapps.io")) {
+                for (var path : List.of("/health", "/health/live")) {
+                    var probe = request(host, path);
+                    var reached = new AtomicReference<Boolean>();
+                    assertThat(run(probe, (req, res) -> reached.set(CustomerContext.current().isEmpty())).getStatus()).isEqualTo(200);
+                    assertThat(reached.get()).as(host + path + ": platform health, no customer").isTrue();
+                }
+            }
+        }
+    }
+
+    @Test
+    void healthLive_isAnsweredAtTheBackendsOwnAddressesOnly() throws Exception {
+        for (var host : List.of("localhost", "backend:8080")) {
+            var reached = new AtomicReference<Boolean>();
+            assertThat(run(request(host, "/health/live"), (req, res) -> reached.set(CustomerContext.current().isEmpty()))
+                    .getStatus()).isEqualTo(200);
+            assertThat(reached.get()).as(host).isTrue();
+        }
+        for (var host : List.of("alpha.pos.localhost", "suspendedco.pos.localhost", "nobody.pos.localhost", PORTAL)) {
+            expectEmpty(host, "/health/live", 404);
+        }
+    }
+
+    @Test
+    void theBackendsOwnAddresses_areNeverUnderTheCustomersBaseDomain() {
+        CustomerResolutionFilter.requireNoCustomerAddress(
+                List.of("localhost", "pos-backend.example.azurecontainerapps.io"), "pos.optimumscs.com");
+        CustomerResolutionFilter.requireNoCustomerAddress(List.of("localhost", "backend"), "pos.localhost");
+        for (var host : List.of("acme.pos.optimumscs.com", "POS.optimumscs.com.", "a.b.pos.optimumscs.com:443")) {
+            assertThatThrownBy(() -> CustomerResolutionFilter.requireNoCustomerAddress(
+                            List.of("localhost", host), "pos.optimumscs.com"))
+                    .as(host).hasMessageContaining("APP_TENANCY_PLATFORMHOSTS");
+        }
+        // Not under it: a look-alike that only ends with the same letters.
+        CustomerResolutionFilter.requireNoCustomerAddress(List.of("notpos.optimumscs.com"), "pos.optimumscs.com");
     }
 
     @Test

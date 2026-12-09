@@ -80,7 +80,7 @@ class ProvisioningWorkerIntegrationTests {
         assertThat(matcher.matches()).isTrue();
         var options = matcher.group(3).replaceAll("(?i)databaseName=[^;]*;?", "").replaceAll(";$", "");
         settings = new ProvisioningWorker.Settings(matcher.group(1), matcher.group(2) == null ? 1433 : Integer.parseInt(matcher.group(2)),
-                options, username, password, CustomerDatabaseBuilder.DEFAULT_COLLATION, LEASE);
+                options, username, password, CustomerDatabaseBuilder.DEFAULT_COLLATION, LEASE, null);
         var root = Files.createTempDirectory("t32-secrets");
         appFolder = root.resolve("app");
         workerFolder = root.resolve("worker");
@@ -124,7 +124,10 @@ class ProvisioningWorkerIntegrationTests {
                 "PROVISION_FIRST_ADMIN:SUCCEEDED", "PROVISION_ACTIVATE:SUCCEEDED");
         var database = platform.queryForMap("SELECT d.database_name, d.login_secret_name, d.password_secret_name, "
                 + "d.migration_login_secret_name, d.migration_password_secret_name, CAST(d.built_from_baseline AS int) AS baseline, "
-                + "d.last_migrated_version FROM tenant_databases d JOIN tenants t ON t.id = d.tenant_id WHERE t.slug = ?", slug);
+                + "d.last_migrated_version, d.connection_options FROM tenant_databases d JOIN tenants t ON t.id = d.tenant_id "
+                + "WHERE t.slug = ?", slug);
+        // AZ-1: on SQL Server the stored options are the configured ones, unchanged.
+        assertThat(database.get("connection_options")).isEqualTo(settings.connectionOptions().isBlank() ? null : settings.connectionOptions().trim());
         assertThat(database).containsEntry("database_name", "pos_" + slug).containsEntry("login_secret_name", slug + "-db-login")
                 .containsEntry("password_secret_name", slug + "-db-password").containsEntry("migration_login_secret_name", slug + "-db-migration-login")
                 .containsEntry("migration_password_secret_name", slug + "-db-migration-password").containsEntry("baseline", 1);

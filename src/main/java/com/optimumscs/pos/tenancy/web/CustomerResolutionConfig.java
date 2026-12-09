@@ -26,10 +26,13 @@ public class CustomerResolutionConfig {
             @Value("${app.tenancy.platform-hosts:localhost,127.0.0.1}") List<String> platformHosts,
             // T3-1: the portal's address(es); none while the portal is off, so its host is then just unknown (404).
             @Value("${app.portal.enabled:false}") boolean portalEnabled,
-            @Value("${app.portal.hosts:}") List<String> portalHosts) {
+            @Value("${app.portal.hosts:}") List<String> portalHosts,
+            // AZ-1: the backend's own addresses are never under the customers' base domain.
+            @Value("${app.customers.base-domain:pos.localhost}") String baseDomain) {
+        CustomerResolutionFilter.requireNoCustomerAddress(platformHosts, baseDomain);
         var registration = new FilterRegistrationBean<>(
-                new CustomerResolutionFilter(directory, clientIpResolver::isTrustedProxy, platformHosts,
-                        portalEnabled ? portalHosts : List.of(), objectMapper));
+                new CustomerResolutionFilter(directory, clientIpResolver::isTrustedForwarder,
+                        clientIpResolver.frontDoorOnly(), platformHosts, portalEnabled ? portalHosts : List.of(), objectMapper));
         registration.setOrder(ORDER);
         registration.addUrlPatterns("/*");
         registration.setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ASYNC);
