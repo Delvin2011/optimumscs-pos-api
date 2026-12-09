@@ -77,8 +77,9 @@ another TTL. Only `ACTIVE` customers will be served (T1-3); the directory report
 
 ## 4. Secrets
 
-`tenancy/secrets/SecretResolver` turns a secret's name into its value. Today it reads the environment
-(`EnvironmentSecretResolver`); T1-0b adds Key Vault behind the same interface, with the same names.
+`tenancy/secrets/SecretResolver` turns a secret's name into its value. Locally it reads the environment
+(`EnvironmentSecretResolver`); AZ-1: with `APP_SECRETS_SOURCE=key-vault` it reads Key Vault instead (`KeyVaultSecrets`),
+with the same names: `docs/2026-12-09-azure-readiness.md`, section 1.
 
 | Rule | |
 |---|---|
@@ -159,7 +160,8 @@ docker compose -p pos-devstack logs backend | Select-String tenancy   # the star
   customer databases. Its login and how migrations are applied there
   (the backend at start-up, or only the operator's `migrate`) are decided with the Azure set-up.
 - Each customer database has its own login (or, later, a managed identity), never the platform's.
-- `SECRET_*` environment variables become Key Vault secrets with the same names (T1-0b); the stored names don't change.
+- `SECRET_*` environment variables become Key Vault secrets with the same names (AZ-1, done: two vaults, APP and OPS;
+  `docs/2026-12-09-azure-readiness.md`); the stored names don't change.
 - Hosts become `<slug>.pos.optimumscs.com` and any custom domain a customer adds.
 
 ## 8. Tests

@@ -33,7 +33,8 @@ import java.util.regex.Pattern;
  * <p>T1-L0: the host is the address the browser used. Behind a proxy that is X-Forwarded-Host, believed only
  * when the direct peer is a trusted proxy (security.login-protection.trusted-proxies, as for X-Forwarded-For);
  * otherwise the Host header. A value that isn't a plain host name (with an optional port) is logged as
- * "invalid", so a client can't write arbitrary text into the log.
+ * "invalid", so a client can't write arbitrary text into the log. AZ-1: in Azure "trusted" means carrying our Front
+ * Door's id instead (app.forwarded.trust, {@code ClientIpResolver#isTrustedForwarder}).
  */
 public class RequestContextFilter extends OncePerRequestFilter {
     public static final String HEADER = "X-Request-Id";
@@ -50,12 +51,12 @@ public class RequestContextFilter extends OncePerRequestFilter {
     private static final AntPathMatcher MATCHER = new AntPathMatcher();
 
     private final List<String> skipPaths;
-    private final Predicate<String> trustedProxy;
+    private final Predicate<HttpServletRequest> trustedForwarder;
 
-    /** @param trustedProxy true for a peer address whose X-Forwarded-Host is believed */
-    public RequestContextFilter(List<String> skipPaths, Predicate<String> trustedProxy) {
+    /** @param trustedForwarder true for a request whose X-Forwarded-Host is believed */
+    public RequestContextFilter(List<String> skipPaths, Predicate<HttpServletRequest> trustedForwarder) {
         this.skipPaths = List.copyOf(skipPaths);
-        this.trustedProxy = trustedProxy;
+        this.trustedForwarder = trustedForwarder;
     }
 
     @Override
@@ -93,7 +94,7 @@ public class RequestContextFilter extends OncePerRequestFilter {
 
     /** The host the browser used: X-Forwarded-Host from a trusted proxy, otherwise Host; "invalid" if unsafe. */
     String host(HttpServletRequest request) {
-        var host = rawHost(request, trustedProxy);
+        var host = rawHost(request, trustedForwarder);
         if (host == null || host.isEmpty()) {
             return "-";
         }
@@ -104,9 +105,9 @@ public class RequestContextFilter extends OncePerRequestFilter {
      * T1-3: the host as sent, unchecked (null when none): X-Forwarded-Host from a trusted proxy, otherwise Host. Shared
      * with the customer filter, so the customer and the logged host always come from the same header.
      */
-    public static String rawHost(HttpServletRequest request, Predicate<String> trustedProxy) {
+    public static String rawHost(HttpServletRequest request, Predicate<HttpServletRequest> trustedForwarder) {
         var forwarded = request.getHeader(FORWARDED_HOST);
-        if (forwarded != null && !forwarded.isBlank() && trustedProxy.test(request.getRemoteAddr())) {
+        if (forwarded != null && !forwarded.isBlank() && trustedForwarder.test(request)) {
             // A proxy chain may append: the left-most entry is the host the browser used.
             return forwarded.split(",", 2)[0].trim();
         }

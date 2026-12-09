@@ -1,19 +1,17 @@
 package com.optimumscs.pos.tenancy.secrets;
 
 import org.springframework.core.env.Environment;
-import org.springframework.stereotype.Component;
 
 /**
  * T1-1: secrets from the environment ({@link SecretNames#environmentVariable}): real environment variables, or the
  * .env file locally (devstack/stack.env reaches the backend container as environment variables). Each call reads the
- * value afresh and returns it; nothing is cached, logged or put in an exception. Replaced by a Key Vault resolver in
- * T1-0b behind {@link SecretResolver}.
+ * value afresh and returns it; nothing is cached, logged or put in an exception. AZ-1: the web app's resolver unless
+ * APP_SECRETS_SOURCE=key-vault ({@link SecretsConfig}; in Azure {@link KeyVaultSecrets}).
  *
  * <p>T3-2: a secret not in the environment is then looked for in the folders of {@code app.secrets.directories}
  * (APP_SECRETS_DIRECTORIES, comma-separated; none by default), where the provisioning worker stores the logins it creates
  * ({@link FileSecretStore}). The web app is given the app folder only, never the worker's.
  */
-@Component
 public class EnvironmentSecretResolver implements SecretResolver {
     private final Environment environment;
     private final FileSecretResolver files;

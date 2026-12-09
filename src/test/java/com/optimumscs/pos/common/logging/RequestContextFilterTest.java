@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RequestContextFilterTest {
     private static final String PROXY = "172.30.0.10";
     private final RequestContextFilter filter =
-            new RequestContextFilter(List.of("/health", "/**/stream"), PROXY::equals);
+            new RequestContextFilter(List.of("/health", "/**/stream"), request -> PROXY.equals(request.getRemoteAddr()));
 
     @Test
     void insideTheChain_theMdcHoldsTheRequestFields_andTheDefaultTenant() throws Exception {

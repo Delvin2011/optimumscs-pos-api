@@ -1,8 +1,11 @@
 package com.optimumscs.pos.auth.protection;
 
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.web.util.matcher.IpAddressMatcher;
 import org.springframework.stereotype.Component;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -15,23 +18,103 @@ import java.util.regex.Pattern;
  * trusted proxy. Entries further left are written by the client and can be forged, so the search
  * stops at the first malformed entry and falls back to the peer address. Nothing here performs a
  * DNS lookup: only IP literals are ever passed to {@link IpAddressMatcher}.
+ *
+ * <p>AZ-1: whose forwarded headers are believed is chosen by {@code app.forwarded.trust} (APP_FORWARDED_TRUST):
+ * <ul>
+ *   <li>{@code proxy-ips} (the default; locally, Caddy): the rule above, a peer in
+ *       security.login-protection.trusted-proxies;</li>
+ *   <li>{@code front-door} (Azure): requests reach the app through Container Apps' own router, so the peer address says
+ *       nothing. A request is from our Front Door only when it carries exactly one {@value #FRONT_DOOR_ID_HEADER} equal
+ *       to {@code app.forwarded.front-door-id} (APP_FORWARDED_FRONTDOORID). Only then are its X-Forwarded-Host and its
+ *       {@value #FRONT_DOOR_CLIENT_IP_HEADER} (the client IP) believed; otherwise the peer address is the client IP,
+ *       and the customer filter answers 404 (docs/2026-12-09-azure-readiness.md).</li>
+ * </ul>
  */
 @Component
 public class ClientIpResolver {
     static final int MAX_IP_LENGTH = 45;
+    public static final String FRONT_DOOR_ID_HEADER = "X-Azure-FDID";
+    public static final String FRONT_DOOR_CLIENT_IP_HEADER = "X-Azure-ClientIP";
     private static final Pattern IPV4 = Pattern.compile(
             "^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}$");
     private static final Pattern IPV6_CHARS = Pattern.compile("^[0-9a-fA-F:.]+$");
+    private static final Pattern GUID = Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+
+    /** AZ-1: whose forwarded headers are believed. */
+    public enum Trust { PROXY_IPS, FRONT_DOOR }
 
     private final List<IpAddressMatcher> trustedProxies;
+    private final Trust trust;
+    private final String frontDoorId;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public ClientIpResolver(LoginProtectionProperties properties) {
-        this(properties.getTrustedProxies());
+    public ClientIpResolver(LoginProtectionProperties properties,
+                            @Value("${app.forwarded.trust:proxy-ips}") String trust,
+                            @Value("${app.forwarded.front-door-id:}") String frontDoorId) {
+        this(properties.getTrustedProxies(), trust(trust), frontDoorId);
     }
 
     ClientIpResolver(List<String> trustedProxies) {
+        this(trustedProxies, Trust.PROXY_IPS, null);
+    }
+
+    /** AZ-1: a wrong combination stops start-up, naming the setting. */
+    ClientIpResolver(List<String> trustedProxies, Trust trust, String frontDoorId) {
         this.trustedProxies = trustedProxies.stream().map(String::trim).map(IpAddressMatcher::new).toList();
+        this.trust = trust;
+        this.frontDoorId = frontDoorId == null ? null : frontDoorId.trim();
+        if (trust == Trust.FRONT_DOOR) {
+            if (this.frontDoorId == null || !GUID.matcher(this.frontDoorId).matches()) {
+                throw new IllegalStateException("app.forwarded.front-door-id (APP_FORWARDED_FRONTDOORID) must be this Front "
+                        + "Door profile's id, a GUID, when app.forwarded.trust is front-door");
+            }
+            if (!this.trustedProxies.isEmpty()) {
+                throw new IllegalStateException("security.login-protection.trusted-proxies must be empty when "
+                        + "app.forwarded.trust is front-door: only the Front Door id is trusted");
+            }
+        }
+    }
+
+    static Trust trust(String setting) {
+        var value = setting == null ? "" : setting.trim().toLowerCase(Locale.ROOT);
+        return switch (value) {
+            case "", "proxy-ips" -> Trust.PROXY_IPS;
+            case "front-door" -> Trust.FRONT_DOOR;
+            default -> throw new IllegalStateException("app.forwarded.trust (APP_FORWARDED_TRUST) must be proxy-ips or "
+                    + "front-door, not '" + setting.trim() + "'");
+        };
+    }
+
+    /** AZ-1: true when only requests from our Front Door are served (the customer filter refuses the rest). */
+    public boolean frontDoorOnly() {
+        return trust == Trust.FRONT_DOOR;
+    }
+
+    /**
+     * AZ-1: true when the request's forwarded headers are believed: from a trusted proxy's address (proxy-ips), or
+     * carrying our Front Door's id (front-door).
+     */
+    public boolean isTrustedForwarder(HttpServletRequest request) {
+        if (trust == Trust.PROXY_IPS) {
+            return isTrustedProxy(request.getRemoteAddr());
+        }
+        var ids = request.getHeaders(FRONT_DOOR_ID_HEADER);
+        var values = ids == null ? List.<String>of() : Collections.list(ids);
+        return values.size() == 1 && values.get(0) != null && frontDoorId.equalsIgnoreCase(values.get(0).trim());
+    }
+
+    /** AZ-1: the request's client IP under the trust rule; null when none can be worked out. */
+    public String resolve(HttpServletRequest request) {
+        if (trust == Trust.PROXY_IPS) {
+            return resolve(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"));
+        }
+        if (isTrustedForwarder(request)) {
+            var client = normalise(request.getHeader(FRONT_DOOR_CLIENT_IP_HEADER));
+            if (client != null) {
+                return client;
+            }
+        }
+        return normalise(request.getRemoteAddr());
     }
 
     /** The client IP, or null when the peer address is missing or malformed. */

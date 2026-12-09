@@ -45,8 +45,32 @@ class ProvisioningWorkerCommandTest {
         var badServer = complete();
         badServer.put("PROVISIONING_SQL_SERVER", "sql;user=sa");
         assertThat(run(badServer)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        var badPool = complete();
+        badPool.put("PROVISIONING_ELASTIC_POOL", "ep-pos]; DROP DATABASE x");
+        assertThat(run(badPool)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(err()).contains("PROVISIONING_ELASTIC_POOL an elastic pool's name");
         assertThat(ProvisioningWorkerCommand.run(new String[]{"--forever"}, complete(), print(out), print(err)))
                 .isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(out() + err()).doesNotContain(VALUE);
+    }
+
+    @Test
+    void inKeyVaultMode_theTwoVaultsReplaceTheFolders_andWrongVaultsAreNamed() {
+        var env = complete();
+        env.remove("PROVISIONING_SECRETS_APP");
+        env.remove("PROVISIONING_SECRETS_WORKER");
+        env.put("APP_SECRETS_SOURCE", "key-vault");
+        assertThat(run(env)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(err()).contains("Not set: APP_SECRETS_APPVAULT, APP_SECRETS_OPSVAULT.");
+
+        env.put("APP_SECRETS_APPVAULT", "kv-pos-prod-app");
+        env.put("APP_SECRETS_OPSVAULT", "kv-pos-prod-app");
+        assertThat(run(env)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(err()).contains("must be two different vaults");
+
+        env.put("APP_SECRETS_SOURCE", "vault");
+        assertThat(run(env)).isEqualTo(ProvisioningWorkerCommand.USAGE);
+        assertThat(err()).contains("APP_SECRETS_SOURCE must be environment or key-vault");
         assertThat(out() + err()).doesNotContain(VALUE);
     }
 

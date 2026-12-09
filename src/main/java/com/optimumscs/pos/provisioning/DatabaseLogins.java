@@ -58,18 +58,40 @@ public final class DatabaseLogins {
         }
     }
 
-    /** Creates the login with this password, or sets its password again (connected to master). */
-    public static void createOrReset(Connection master, String login, String password, String defaultDatabase) throws SQLException {
+    /**
+     * Creates the login with this password, or sets its password again (connected to master). AZ-1: on Azure SQL, PASSWORD
+     * only (it takes neither CHECK_POLICY, always on there, nor DEFAULT_DATABASE), and CREATE LOGIN must be the only
+     * statement in its batch, so whether the login exists is asked first and one statement is sent.
+     */
+    public static void createOrReset(Connection master, String login, String password, String defaultDatabase, boolean azureSql)
+            throws SQLException {
+        var sql = azureSql ? azureSqlLoginSql(login, password, exists(master, login))
+                : createOrResetSql(login, password, defaultDatabase);
+        try (var st = master.createStatement()) {
+            st.execute(sql);
+        }
+    }
+
+    /** SQL Server: one batch that creates the login or sets its password again. */
+    static String createOrResetSql(String login, String password, String defaultDatabase) {
+        var literal = literal(login, password);
+        return "IF SUSER_ID(N'" + login + "') IS NULL CREATE LOGIN [" + login + "] WITH PASSWORD = " + literal
+                + ", CHECK_POLICY = ON, DEFAULT_DATABASE = [" + defaultDatabase.replace("]", "]]") + "]; "
+                + "ELSE ALTER LOGIN [" + login + "] WITH PASSWORD = " + literal + ";";
+    }
+
+    /** AZ-2: Azure SQL: CREATE LOGIN alone in its batch (Azure SQL refuses it with anything else), or ALTER LOGIN. */
+    static String azureSqlLoginSql(String login, String password, boolean exists) {
+        var literal = literal(login, password);
+        return (exists ? "ALTER" : "CREATE") + " LOGIN [" + login + "] WITH PASSWORD = " + literal;
+    }
+
+    private static String literal(String login, String password) {
         checked(login);
         if (password == null || password.length() < 8 || password.indexOf('\'') >= 0) {
             throw new IllegalArgumentException("login " + login + ": not a password the worker made");
         }
-        var literal = "N'" + password + "'";
-        try (var st = master.createStatement()) {
-            st.execute("IF SUSER_ID(N'" + login + "') IS NULL CREATE LOGIN [" + login + "] WITH PASSWORD = " + literal
-                    + ", CHECK_POLICY = ON, DEFAULT_DATABASE = [" + defaultDatabase.replace("]", "]]") + "]; "
-                    + "ELSE ALTER LOGIN [" + login + "] WITH PASSWORD = " + literal + ";");
-        }
+        return "N'" + password + "'";
     }
 
     /** The login's user in this database with its rights, added where missing (connected to the customer database). */

@@ -53,9 +53,9 @@ logging:
   pattern:
     # Adds the request id (or the job name) and user id to each text line.
     level: "%5p [%X{requestId:-}%X{jobName:-}] [%X{userId:-}]"
-  # Paths with no request log line (Ant patterns): /health polls and the SSE streams.
+  # Paths with no request log line (Ant patterns): /health polls, the probes' /health/live (AZ-1) and the SSE streams.
   request:
-    skip-paths: ${LOGGING_REQUEST_SKIP_PATHS:/health,/**/stream}
+    skip-paths: ${LOGGING_REQUEST_SKIP_PATHS:/health,/health/live,/**/stream}
 
 springdoc:
   swagger-ui:
@@ -64,10 +64,12 @@ springdoc:
     path: /v3/api-docs
 
 cors:
-  # Every customer's address, as a pattern (T1-3), e.g. https://*.pos.optimumscs.com. The app and the API share one
-  # address, but the browser sends its Origin on a POST even on its own site, and behind the gateway the backend sees
-  # itself as another address, so it treats the request as cross-origin: an address not covered gets 403. Required.
-  allowed-origins: ${CORS_ALLOWED_ORIGINS}
+  # The app and the API share one address, but the browser sends its Origin on a POST even on its own site, and behind
+  # the gateway the backend sees itself as another address, so it treats the request as cross-origin. AZ-1: the
+  # request's own address (https://<the customer's host>) is always allowed, so every customer, created at any time,
+  # is covered. Listed here: other origins allowed besides (patterns allowed locally, e.g. https://*.pos.localhost);
+  # empty in Azure, where only exact https origins may be listed. An origin not covered gets 403.
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:}
 
 # T0-2 site locale: business time zone and currency (docs/2026-11-19-site-locale.md). Checked at
 # startup. The SQL report views assume South Africa Standard Time, so the zone must be one that
@@ -115,6 +117,12 @@ vat:
 # T1-7: a customer's name is in its own receipt settings, else its name in the customer directory; there is no
 # platform-wide business name (app.business.name is gone).
 app:
+  # AZ-1: whose X-Forwarded-Host and client IP are believed (docs/2026-12-09-azure-readiness.md). proxy-ips (locally,
+  # Caddy): a peer in security.login-protection.trusted-proxies. front-door (Azure): a request carrying this Front Door
+  # profile's id in X-Azure-FDID (APP_FORWARDED_FRONTDOORID); every other request gets 404 but the platform's probes.
+  forwarded:
+    trust: proxy-ips
+    front-door-id: ""
   # T3-1: the vendor portal (docs/2026-11-30-operator-sign-in.md): operators sign in with Microsoft Entra ID. Off unless
   # APP_PORTAL_ENABLED=true; then every setting below is required (start-up names a missing one, never a value). The
   # client secret is not a setting: SecretResolver's portal-entra-client-secret (SECRET_PORTAL_ENTRA_CLIENT_SECRET).

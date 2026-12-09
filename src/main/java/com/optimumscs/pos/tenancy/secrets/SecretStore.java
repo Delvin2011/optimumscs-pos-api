@@ -3,8 +3,9 @@ package com.optimumscs.pos.tenancy.secrets;
 /**
  * T3-2: the writable counterpart of {@link SecretResolver}, used ONLY by the provisioning worker
  * (docs/2026-12-01-customer-management.md): it stores the passwords it generates for a new customer's database logins.
- * Locally {@link FileSecretStore} (git-ignored folders); in Azure a Key Vault store (T1-0b) behind this same interface,
- * with the same names. Values stored here are read back through a {@link SecretResolver} under the same names.
+ * Locally {@link FileSecretStore} (git-ignored folders); in Azure {@link KeyVaultSecrets} (AZ-1: APP to the APP vault,
+ * WORKER to the OPS vault), with the same names. Values stored here are read back through a {@link SecretResolver}
+ * under the same names.
  *
  * <p>Nothing here logs, prints or returns a value.
  */

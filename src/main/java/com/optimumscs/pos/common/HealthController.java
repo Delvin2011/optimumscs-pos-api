@@ -23,9 +23,15 @@ import java.time.Instant;
  * database is touched and no customer is named.
  * T1-3: that is the answer at the backend's own addresses; at a customer's address it reports that
  * customer's database (CustomerHealthCheck), with no pool counts and no name.
+ *
+ * <p>AZ-1: GET {@value #LIVE_PATH}, for Container Apps' probes and Front Door's health probe: 200 UP while the process
+ * answers, touching no database, so the probes never depend on SQL. Answered at the backend's own addresses only
+ * (app.tenancy.platform-hosts; the customer filter gives 404 elsewhere).
  */
 @RestController
 public class HealthController {
+    public static final String LIVE_PATH = "/health/live";
+
     private final DatabaseHealthCheck databaseHealthCheck;
     private final Clock clock;
     private final CustomerPools customerPools;
@@ -44,6 +50,12 @@ public class HealthController {
     }
 
     public record CustomerPoolsDto(int open, int failing) {
+    }
+
+    /** AZ-1: liveness: the process answers; no database is asked. */
+    @GetMapping(LIVE_PATH)
+    public ResponseEntity<HealthDto> live() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new HealthDto("UP", clock.instant(), null));
     }
 
     @GetMapping("/health")

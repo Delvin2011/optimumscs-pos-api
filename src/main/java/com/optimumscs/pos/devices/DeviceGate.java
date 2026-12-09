@@ -107,6 +107,6 @@ public class DeviceGate {
             return null;
         }
         var request = attributes.getRequest();
-        return clientIpResolver.resolve(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"));
+        return clientIpResolver.resolve(request);
     }
 }

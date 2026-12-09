@@ -1,6 +1,7 @@
 package com.optimumscs.pos.tenancy.web;
 
 import com.optimumscs.pos.common.ErrorDto;
+import com.optimumscs.pos.common.HealthController;
 import com.optimumscs.pos.common.logging.RequestContextFilter;
 import com.optimumscs.pos.tenancy.CustomerDirectory;
 import com.optimumscs.pos.tenancy.CustomerStatus;
@@ -35,9 +36,14 @@ import java.util.stream.Collectors;
  * <p>The host is X-Forwarded-Host from a trusted proxy, otherwise Host (as the request log line has it), normalised as
  * the customer directory stores hosts. The answers (the contract with the frontend, on every path):
  * <ul>
+ *   <li>AZ-1, in Azure only (app.forwarded.trust=front-door): a request without our Front Door's id (X-Azure-FDID):
+ *       404, empty body, whatever its host; except the health paths at the backend's own addresses, for the
+ *       platform's probes;</li>
  *   <li>malformed host: 400, empty body;</li>
- *   <li>one of the backend's own addresses (app.tenancy.platform-hosts): /health only (platform health); any other
- *       path 404, empty body;</li>
+ *   <li>one of the backend's own addresses (app.tenancy.platform-hosts): /health (platform health) and AZ-1's
+ *       /health/live (the probes, no database) only; any other path 404, empty body. AZ-1: never a customer's address
+ *       (the base domain or under it: start-up refuses it);</li>
+ *   <li>AZ-1: /health/live anywhere else: 404, empty body;</li>
  *   <li>T3-1: the vendor portal's address (app.portal.hosts, while the portal is on): no customer; /portal and
  *       /portal/** only (its API and sign-in), marked with {@link #PORTAL_ATTRIBUTE} for the portal's security
  *       chain; any other path 404, empty body;</li>
@@ -61,16 +67,25 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(CustomerResolutionFilter.class);
 
     private final CustomerDirectory directory;
-    private final Predicate<String> trustedProxy;
+    private final Predicate<HttpServletRequest> trustedForwarder;
+    private final boolean frontDoorOnly;
     private final Set<String> platformHosts;
     private final Set<String> portalHosts;
     private final ObjectMapper objectMapper;
 
-    public CustomerResolutionFilter(CustomerDirectory directory, Predicate<String> trustedProxy,
+    public CustomerResolutionFilter(CustomerDirectory directory, Predicate<HttpServletRequest> trustedForwarder,
                                     Collection<String> platformHosts, Collection<String> portalHosts,
                                     ObjectMapper objectMapper) {
+        this(directory, trustedForwarder, false, platformHosts, portalHosts, objectMapper);
+    }
+
+    /** @param frontDoorOnly AZ-1: refuse every request that isn't from a trusted forwarder (but the probes) */
+    public CustomerResolutionFilter(CustomerDirectory directory, Predicate<HttpServletRequest> trustedForwarder,
+                                    boolean frontDoorOnly, Collection<String> platformHosts,
+                                    Collection<String> portalHosts, ObjectMapper objectMapper) {
         this.directory = directory;
-        this.trustedProxy = trustedProxy;
+        this.trustedForwarder = trustedForwarder;
+        this.frontDoorOnly = frontDoorOnly;
         this.platformHosts = normalised(platformHosts);
         this.portalHosts = normalised(portalHosts);
         this.objectMapper = objectMapper;
@@ -84,14 +99,20 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        var host = HostNames.normalise(RequestContextFilter.rawHost(request, trustedProxy)).orElse(null);
+        var path = request.getRequestURI().substring(request.getContextPath().length());
+        if (frontDoorOnly && !trustedForwarder.test(request) && !(isProbePath(path)
+                && HostNames.normalise(request.getHeader("Host")).filter(platformHosts::contains).isPresent())) {
+            // AZ-1: not through our Front Door; said the same way whatever the host, so nothing is learnt from it.
+            empty(response, HttpServletResponse.SC_NOT_FOUND);
+            return;
+        }
+        var host = HostNames.normalise(RequestContextFilter.rawHost(request, trustedForwarder)).orElse(null);
         if (host == null) {
             empty(response, HttpServletResponse.SC_BAD_REQUEST);
             return;
         }
-        var path = request.getRequestURI().substring(request.getContextPath().length());
         if (platformHosts.contains(host)) {
-            if ("/health".equals(path)) {
+            if (isProbePath(path)) {
                 chain.doFilter(request, response);
             } else {
                 empty(response, HttpServletResponse.SC_NOT_FOUND);
@@ -107,7 +128,7 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
             }
             return;
         }
-        if (isPortalPath(path)) {
+        if (isPortalPath(path) || HealthController.LIVE_PATH.equals(path)) {
             empty(response, HttpServletResponse.SC_NOT_FOUND);
             return;
         }
@@ -159,6 +180,28 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
     private static Set<String> normalised(Collection<String> hosts) {
         return hosts.stream().map(HostNames::normalise).flatMap(java.util.Optional::stream)
                 .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /** The paths answered at the backend's own addresses: platform health and (AZ-1) liveness. */
+    static boolean isProbePath(String path) {
+        return "/health".equals(path) || HealthController.LIVE_PATH.equals(path);
+    }
+
+    /**
+     * AZ-1: the backend's own addresses are never a customer's: not the base domain (app.customers.base-domain) nor an
+     * address under it. Refused at start-up, naming the setting and the address (not a secret).
+     */
+    static void requireNoCustomerAddress(Collection<String> platformHosts, String baseDomain) {
+        var base = HostNames.normalise(baseDomain).orElse(null);
+        if (base == null) {
+            return;
+        }
+        for (var host : normalised(platformHosts)) {
+            if (host.equals(base) || host.endsWith("." + base)) {
+                throw new IllegalStateException("app.tenancy.platform-hosts (APP_TENANCY_PLATFORMHOSTS) must not hold a "
+                        + "customer's address: " + host + " is under app.customers.base-domain " + base);
+            }
+        }
     }
 
     /** T3-1: the portal's paths: its API and its sign-in endpoints. */

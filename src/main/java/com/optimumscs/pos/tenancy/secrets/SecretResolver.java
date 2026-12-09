@@ -2,10 +2,11 @@ package com.optimumscs.pos.tenancy.secrets;
 
 /**
  * T1-1: turns a secret's NAME (as the platform database stores it, e.g. "acme-db-password") into its value.
- * The platform database never holds a value. Today's implementation reads the environment
- * ({@link EnvironmentSecretResolver}); T1-0b adds Azure Key Vault behind this same interface, with the same names.
+ * The platform database never holds a value. Locally the environment ({@link EnvironmentSecretResolver}); in Azure
+ * Key Vault ({@link KeyVaultSecrets}, AZ-1), with the same names; chosen by APP_SECRETS_SOURCE ({@link SecretSources}).
  *
- * <p>Callers use the value at once and keep no reference to it; nothing here logs or caches a value.
+ * <p>Callers use the value at once and keep no reference to it; nothing here logs a value, and only
+ * {@link KeyVaultSecrets} keeps one, for a few seconds (APP_SECRETS_CACHETTL).
  */
 public interface SecretResolver {
 

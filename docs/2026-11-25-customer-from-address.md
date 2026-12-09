@@ -108,18 +108,17 @@ machine, subject to Stage A (Front Door, Key Vault).
 
 ## 8. Front Door (T1-0c)
 
-Front Door forwards the address the browser used as `X-Forwarded-Host`, and the backend believes it only from a
-trusted proxy. T1-0c must set the following:
+Front Door forwards the address the browser used as `X-Forwarded-Host`. AZ-1: the backend believes it only from our
+Front Door, recognised by its `X-Azure-FDID` (`docs/2026-12-09-azure-readiness.md`, sections 2 to 4). AZ-2 sets:
 
 | Setting | Value |
 |---|---|
-| `security.login-protection.trusted-proxies` (`SECURITY_LOGINPROTECTION_TRUSTEDPROXIES`) | Front Door's backend ranges (the `AzureFrontDoor.Backend` service tag), and nothing else |
-| Check `X-Azure-FDID` | Equal to this Front Door profile's id (a network rule or a filter), so another profile's traffic is refused |
-| `app.tenancy.platform-hosts` (`APP_TENANCY_PLATFORMHOSTS`) | The Container App's own address (`<app>.<env>.azurecontainerapps.io`), which Front Door's health probe uses, plus `localhost` |
-| Front Door health probe | `GET /health` at the Container App's own address (platform health) |
+| `APP_FORWARDED_TRUST`, `APP_FORWARDED_FRONTDOORID` | `front-door` and this Front Door profile's id; a request without it is 404, empty body. `SECURITY_LOGINPROTECTION_TRUSTEDPROXIES` stays empty |
+| `app.tenancy.platform-hosts` (`APP_TENANCY_PLATFORMHOSTS`) | The Container App's own address (`<app>.<env>.azurecontainerapps.io`), which Front Door's health probe uses, plus `localhost` (Container Apps' probes, with the header `Host: localhost`) |
+| Front Door health probe | `GET /health/live` at the Container App's own address (AZ-1: no database) |
 | Routes | `*.pos.optimumscs.com/api/*` to the backend with forwarding path `/`; the origin host header is the origin's own address, and the browser's host arrives in `X-Forwarded-Host` |
 | `COOKIE_PATHPREFIX` | `/api` (T1-L0) |
-| `CORS_ALLOWED_ORIGINS` | `https://*.pos.optimumscs.com` (a pattern: every customer). The browser sends its `Origin` on a sign-in POST even on its own site, and behind the gateway the backend sees `http` and its own port, so it treats the request as cross-origin; without the pattern, sign-in at any address not listed answers 403 "Invalid CORS request" |
+| `CORS_ALLOWED_ORIGINS` | Empty. AZ-1: a customer's own address (`https://` plus its host) is always allowed. The browser sends its `Origin` on a sign-in POST even on its own site, and behind the gateway the backend sees `http` and its own port, so it treats the request as cross-origin |
 
 ## 9. The local stack
 
