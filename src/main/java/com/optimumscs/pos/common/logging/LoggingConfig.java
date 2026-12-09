@@ -20,7 +20,7 @@ public class LoggingConfig {
 
     @Bean
     public FilterRegistrationBean<RequestContextFilter> requestLogContextFilter(
-            @Value("${logging.request.skip-paths:/health,/**/stream}") List<String> skipPaths,
+            @Value("${logging.request.skip-paths:/health,/health/live,/**/stream}") List<String> skipPaths,
             ClientIpResolver clientIpResolver) {
         var registration = new FilterRegistrationBean<>(
                 new RequestContextFilter(skipPaths, clientIpResolver::isTrustedForwarder));

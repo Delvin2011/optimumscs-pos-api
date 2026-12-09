@@ -1,6 +1,7 @@
 package com.optimumscs.pos.devices;
 
 import com.optimumscs.pos.auth.protection.ClientIpResolver;
+import com.optimumscs.pos.common.HealthController;
 import com.optimumscs.pos.common.UtcTimestamps;
 import com.optimumscs.pos.common.logging.RequestLogContext;
 import jakarta.servlet.FilterChain;
@@ -50,10 +51,11 @@ public class DeviceResolutionFilter extends OncePerRequestFilter {
     }
 
     // O1: GET /health is outside device trust: no token lookup, no last-seen write, no cookie
-    // renewal and no invalid-token alert for a till polling its connection.
+    // renewal and no invalid-token alert for a till polling its connection. AZ-1: so are the probes' /health/live.
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return "/health".equals(request.getRequestURI().substring(request.getContextPath().length()));
+        var path = request.getRequestURI().substring(request.getContextPath().length());
+        return "/health".equals(path) || HealthController.LIVE_PATH.equals(path);
     }
 
     @Override

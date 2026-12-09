@@ -88,6 +88,34 @@ class FrontDoorTrustIntegrationTests extends MultiCustomerIntegrationTest {
         assertThat(customerHealth.getContentAsString()).doesNotContain("customerPools");
     }
 
+    /**
+     * AZ-1: the probes' liveness path. Container Apps' probes send Host: localhost (set in AZ-2), Front Door's the
+     * origin's own address; neither carries the id. No database is asked, so it answers while SQL is down; it is no-store
+     * and has no request log line. At a customer's address, even through Front Door, it is 404.
+     */
+    @Test
+    void healthLive_answersTheProbes_withoutADatabase() throws Exception {
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        var logger = (Logger) LoggerFactory.getLogger(RequestContextFilter.class);
+        logger.addAppender(logged);
+        try {
+            for (var host : new String[]{"localhost", ORIGIN}) {
+                var response = mvc.perform(get("/health/live").header("Host", host)).andReturn().getResponse();
+                assertThat(response.getStatus()).as(host).isEqualTo(200);
+                assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+                assertThat(response.getContentAsString()).contains("\"status\":\"UP\"").contains("serverTimeUtc")
+                        .doesNotContain("customerPools");
+            }
+        } finally {
+            logger.detachAppender(logged);
+        }
+        assertThat(logged.list).noneSatisfy(event -> assertThat(event.getFormattedMessage()).contains("/health/live"));
+        var atCustomer = mvc.perform(viaFrontDoor(get("/health/live"), ORIGIN, FRONT_DOOR_ID)).andReturn().getResponse();
+        assertThat(atCustomer.getStatus()).isEqualTo(404);
+        assertThat(atCustomer.getContentAsByteArray()).isEmpty();
+    }
+
     private static MockHttpServletRequestBuilder signIn(String email) {
         return post("/auth/login").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"email\":\"" + email + "\",\"password\":\"not-a-password\"}");

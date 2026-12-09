@@ -86,12 +86,41 @@ class CustomerResolutionFilterTest {
             // A customer's /health without the id is refused too; the backend's own addresses answer it.
             assertThat(run(request("alpha.pos.localhost", "/health"), (req, res) -> { }).getStatus()).isEqualTo(404);
             for (var host : List.of("localhost:8080", "pos-backend.example.azurecontainerapps.io")) {
-                var probe = request(host, "/health");
-                var reached = new AtomicReference<Boolean>();
-                assertThat(run(probe, (req, res) -> reached.set(CustomerContext.current().isEmpty())).getStatus()).isEqualTo(200);
-                assertThat(reached.get()).as(host + ": platform health, no customer").isTrue();
+                for (var path : List.of("/health", "/health/live")) {
+                    var probe = request(host, path);
+                    var reached = new AtomicReference<Boolean>();
+                    assertThat(run(probe, (req, res) -> reached.set(CustomerContext.current().isEmpty())).getStatus()).isEqualTo(200);
+                    assertThat(reached.get()).as(host + path + ": platform health, no customer").isTrue();
+                }
             }
         }
+    }
+
+    @Test
+    void healthLive_isAnsweredAtTheBackendsOwnAddressesOnly() throws Exception {
+        for (var host : List.of("localhost", "backend:8080")) {
+            var reached = new AtomicReference<Boolean>();
+            assertThat(run(request(host, "/health/live"), (req, res) -> reached.set(CustomerContext.current().isEmpty()))
+                    .getStatus()).isEqualTo(200);
+            assertThat(reached.get()).as(host).isTrue();
+        }
+        for (var host : List.of("alpha.pos.localhost", "suspendedco.pos.localhost", "nobody.pos.localhost", PORTAL)) {
+            expectEmpty(host, "/health/live", 404);
+        }
+    }
+
+    @Test
+    void theBackendsOwnAddresses_areNeverUnderTheCustomersBaseDomain() {
+        CustomerResolutionFilter.requireNoCustomerAddress(
+                List.of("localhost", "pos-backend.example.azurecontainerapps.io"), "pos.optimumscs.com");
+        CustomerResolutionFilter.requireNoCustomerAddress(List.of("localhost", "backend"), "pos.localhost");
+        for (var host : List.of("acme.pos.optimumscs.com", "POS.optimumscs.com.", "a.b.pos.optimumscs.com:443")) {
+            assertThatThrownBy(() -> CustomerResolutionFilter.requireNoCustomerAddress(
+                            List.of("localhost", host), "pos.optimumscs.com"))
+                    .as(host).hasMessageContaining("APP_TENANCY_PLATFORMHOSTS");
+        }
+        // Not under it: a look-alike that only ends with the same letters.
+        CustomerResolutionFilter.requireNoCustomerAddress(List.of("notpos.optimumscs.com"), "pos.optimumscs.com");
     }
 
     @Test

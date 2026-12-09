@@ -1,6 +1,7 @@
 package com.optimumscs.pos.tenancy.web;
 
 import com.optimumscs.pos.common.ErrorDto;
+import com.optimumscs.pos.common.HealthController;
 import com.optimumscs.pos.common.logging.RequestContextFilter;
 import com.optimumscs.pos.tenancy.CustomerDirectory;
 import com.optimumscs.pos.tenancy.CustomerStatus;
@@ -39,8 +40,10 @@ import java.util.stream.Collectors;
  *       404, empty body, whatever its host; except the health paths at the backend's own addresses, for the
  *       platform's probes;</li>
  *   <li>malformed host: 400, empty body;</li>
- *   <li>one of the backend's own addresses (app.tenancy.platform-hosts): /health only (platform health); any other
- *       path 404, empty body;</li>
+ *   <li>one of the backend's own addresses (app.tenancy.platform-hosts): /health (platform health) and AZ-1's
+ *       /health/live (the probes, no database) only; any other path 404, empty body. AZ-1: never a customer's address
+ *       (the base domain or under it: start-up refuses it);</li>
+ *   <li>AZ-1: /health/live anywhere else: 404, empty body;</li>
  *   <li>T3-1: the vendor portal's address (app.portal.hosts, while the portal is on): no customer; /portal and
  *       /portal/** only (its API and sign-in), marked with {@link #PORTAL_ATTRIBUTE} for the portal's security
  *       chain; any other path 404, empty body;</li>
@@ -125,7 +128,7 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
             }
             return;
         }
-        if (isPortalPath(path)) {
+        if (isPortalPath(path) || HealthController.LIVE_PATH.equals(path)) {
             empty(response, HttpServletResponse.SC_NOT_FOUND);
             return;
         }
@@ -179,9 +182,26 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
-    /** The paths answered at the backend's own addresses: platform health. */
+    /** The paths answered at the backend's own addresses: platform health and (AZ-1) liveness. */
     static boolean isProbePath(String path) {
-        return "/health".equals(path);
+        return "/health".equals(path) || HealthController.LIVE_PATH.equals(path);
+    }
+
+    /**
+     * AZ-1: the backend's own addresses are never a customer's: not the base domain (app.customers.base-domain) nor an
+     * address under it. Refused at start-up, naming the setting and the address (not a secret).
+     */
+    static void requireNoCustomerAddress(Collection<String> platformHosts, String baseDomain) {
+        var base = HostNames.normalise(baseDomain).orElse(null);
+        if (base == null) {
+            return;
+        }
+        for (var host : normalised(platformHosts)) {
+            if (host.equals(base) || host.endsWith("." + base)) {
+                throw new IllegalStateException("app.tenancy.platform-hosts (APP_TENANCY_PLATFORMHOSTS) must not hold a "
+                        + "customer's address: " + host + " is under app.customers.base-domain " + base);
+            }
+        }
     }
 
     /** T3-1: the portal's paths: its API and its sign-in endpoints. */

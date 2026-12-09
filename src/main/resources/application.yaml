@@ -53,9 +53,9 @@ logging:
   pattern:
     # Adds the request id (or the job name) and user id to each text line.
     level: "%5p [%X{requestId:-}%X{jobName:-}] [%X{userId:-}]"
-  # Paths with no request log line (Ant patterns): /health polls and the SSE streams.
+  # Paths with no request log line (Ant patterns): /health polls, the probes' /health/live (AZ-1) and the SSE streams.
   request:
-    skip-paths: ${LOGGING_REQUEST_SKIP_PATHS:/health,/**/stream}
+    skip-paths: ${LOGGING_REQUEST_SKIP_PATHS:/health,/health/live,/**/stream}
 
 springdoc:
   swagger-ui:
