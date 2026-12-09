@@ -35,6 +35,9 @@ import java.util.stream.Collectors;
  * <p>The host is X-Forwarded-Host from a trusted proxy, otherwise Host (as the request log line has it), normalised as
  * the customer directory stores hosts. The answers (the contract with the frontend, on every path):
  * <ul>
+ *   <li>AZ-1, in Azure only (app.forwarded.trust=front-door): a request without our Front Door's id (X-Azure-FDID):
+ *       404, empty body, whatever its host; except the health paths at the backend's own addresses, for the
+ *       platform's probes;</li>
  *   <li>malformed host: 400, empty body;</li>
  *   <li>one of the backend's own addresses (app.tenancy.platform-hosts): /health only (platform health); any other
  *       path 404, empty body;</li>
@@ -61,16 +64,25 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(CustomerResolutionFilter.class);
 
     private final CustomerDirectory directory;
-    private final Predicate<String> trustedProxy;
+    private final Predicate<HttpServletRequest> trustedForwarder;
+    private final boolean frontDoorOnly;
     private final Set<String> platformHosts;
     private final Set<String> portalHosts;
     private final ObjectMapper objectMapper;
 
-    public CustomerResolutionFilter(CustomerDirectory directory, Predicate<String> trustedProxy,
+    public CustomerResolutionFilter(CustomerDirectory directory, Predicate<HttpServletRequest> trustedForwarder,
                                     Collection<String> platformHosts, Collection<String> portalHosts,
                                     ObjectMapper objectMapper) {
+        this(directory, trustedForwarder, false, platformHosts, portalHosts, objectMapper);
+    }
+
+    /** @param frontDoorOnly AZ-1: refuse every request that isn't from a trusted forwarder (but the probes) */
+    public CustomerResolutionFilter(CustomerDirectory directory, Predicate<HttpServletRequest> trustedForwarder,
+                                    boolean frontDoorOnly, Collection<String> platformHosts,
+                                    Collection<String> portalHosts, ObjectMapper objectMapper) {
         this.directory = directory;
-        this.trustedProxy = trustedProxy;
+        this.trustedForwarder = trustedForwarder;
+        this.frontDoorOnly = frontDoorOnly;
         this.platformHosts = normalised(platformHosts);
         this.portalHosts = normalised(portalHosts);
         this.objectMapper = objectMapper;
@@ -84,14 +96,20 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        var host = HostNames.normalise(RequestContextFilter.rawHost(request, trustedProxy)).orElse(null);
+        var path = request.getRequestURI().substring(request.getContextPath().length());
+        if (frontDoorOnly && !trustedForwarder.test(request) && !(isProbePath(path)
+                && HostNames.normalise(request.getHeader("Host")).filter(platformHosts::contains).isPresent())) {
+            // AZ-1: not through our Front Door; said the same way whatever the host, so nothing is learnt from it.
+            empty(response, HttpServletResponse.SC_NOT_FOUND);
+            return;
+        }
+        var host = HostNames.normalise(RequestContextFilter.rawHost(request, trustedForwarder)).orElse(null);
         if (host == null) {
             empty(response, HttpServletResponse.SC_BAD_REQUEST);
             return;
         }
-        var path = request.getRequestURI().substring(request.getContextPath().length());
         if (platformHosts.contains(host)) {
-            if ("/health".equals(path)) {
+            if (isProbePath(path)) {
                 chain.doFilter(request, response);
             } else {
                 empty(response, HttpServletResponse.SC_NOT_FOUND);
@@ -159,6 +177,11 @@ public class CustomerResolutionFilter extends OncePerRequestFilter {
     private static Set<String> normalised(Collection<String> hosts) {
         return hosts.stream().map(HostNames::normalise).flatMap(java.util.Optional::stream)
                 .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /** The paths answered at the backend's own addresses: platform health. */
+    static boolean isProbePath(String path) {
+        return "/health".equals(path);
     }
 
     /** T3-1: the portal's paths: its API and its sign-in endpoints. */

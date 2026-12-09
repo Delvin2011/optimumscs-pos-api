@@ -28,8 +28,8 @@ public class CustomerResolutionConfig {
             @Value("${app.portal.enabled:false}") boolean portalEnabled,
             @Value("${app.portal.hosts:}") List<String> portalHosts) {
         var registration = new FilterRegistrationBean<>(
-                new CustomerResolutionFilter(directory, clientIpResolver::isTrustedProxy, platformHosts,
-                        portalEnabled ? portalHosts : List.of(), objectMapper));
+                new CustomerResolutionFilter(directory, clientIpResolver::isTrustedForwarder,
+                        clientIpResolver.frontDoorOnly(), platformHosts, portalEnabled ? portalHosts : List.of(), objectMapper));
         registration.setOrder(ORDER);
         registration.addUrlPatterns("/*");
         registration.setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ASYNC);

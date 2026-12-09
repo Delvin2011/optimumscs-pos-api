@@ -583,7 +583,7 @@ public class LoginAttemptService {
         // WS1-1b: the registered POS till and browser, recorded only in device-trust optional and required mode.
         var device = deviceTrust.isOff() ? DeviceContext.NONE : DeviceContext.current();
         return new LoginRequestInfo(
-                clientIpResolver.resolve(remoteAddr, forwardedFor),
+                clientIpResolver.resolve(request),
                 LoginRequestInfo.truncate(remoteAddr, ClientIpResolver.MAX_IP_LENGTH),
                 LoginRequestInfo.truncate(forwardedFor, LoginRequestInfo.MAX_FORWARDED_FOR),
                 LoginRequestInfo.truncate(request.getHeader("User-Agent"), LoginRequestInfo.MAX_USER_AGENT),

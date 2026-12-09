@@ -23,7 +23,7 @@ public class LoggingConfig {
             @Value("${logging.request.skip-paths:/health,/**/stream}") List<String> skipPaths,
             ClientIpResolver clientIpResolver) {
         var registration = new FilterRegistrationBean<>(
-                new RequestContextFilter(skipPaths, clientIpResolver::isTrustedProxy));
+                new RequestContextFilter(skipPaths, clientIpResolver::isTrustedForwarder));
         registration.setOrder(REQUEST_CONTEXT_FILTER_ORDER);
         registration.addUrlPatterns("/*");
         return registration;

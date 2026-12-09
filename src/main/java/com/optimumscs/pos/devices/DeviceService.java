@@ -294,7 +294,7 @@ public class DeviceService {
     }
 
     private String clientIp(HttpServletRequest http) {
-        return clientIpResolver.resolve(http.getRemoteAddr(), http.getHeader("X-Forwarded-For"));
+        return clientIpResolver.resolve(http);
     }
 
     private static String requireName(String raw, Map<String, String> errors) {

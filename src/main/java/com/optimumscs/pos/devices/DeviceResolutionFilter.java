@@ -74,7 +74,7 @@ public class DeviceResolutionFilter extends OncePerRequestFilter {
     }
 
     private DeviceContext resolve(String token, HttpServletRequest request, HttpServletResponse response) {
-        var ip = clientIpResolver.resolve(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"));
+        var ip = clientIpResolver.resolve(request);
         if (!DeviceTokens.isWellFormed(token)) {
             return invalid(ip);
         }
