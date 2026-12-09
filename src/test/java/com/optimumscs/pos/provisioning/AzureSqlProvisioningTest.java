@@ -28,16 +28,19 @@ class AzureSqlProvisioningTest {
 
     @Test
     void theLogin_hasPasswordOnly_onAzureSql_andTodaysOptions_onSqlServer() {
-        var sqlServer = DatabaseLogins.createOrResetSql("pos_acme_app", PASSWORD, "pos_acme", false);
+        var sqlServer = DatabaseLogins.createOrResetSql("pos_acme_app", PASSWORD, "pos_acme");
         assertThat(sqlServer).isEqualTo("IF SUSER_ID(N'pos_acme_app') IS NULL CREATE LOGIN [pos_acme_app] WITH PASSWORD = N'"
                 + PASSWORD + "', CHECK_POLICY = ON, DEFAULT_DATABASE = [pos_acme]; ELSE ALTER LOGIN [pos_acme_app] WITH PASSWORD = N'"
                 + PASSWORD + "';");
-        var azure = DatabaseLogins.createOrResetSql("pos_acme_app", PASSWORD, "pos_acme", true);
-        assertThat(azure).isEqualTo("IF SUSER_ID(N'pos_acme_app') IS NULL CREATE LOGIN [pos_acme_app] WITH PASSWORD = N'"
-                + PASSWORD + "'; ELSE ALTER LOGIN [pos_acme_app] WITH PASSWORD = N'" + PASSWORD + "';");
-        assertThat(azure).doesNotContain("CHECK_POLICY").doesNotContain("DEFAULT_DATABASE");
-        assertThatThrownBy(() -> DatabaseLogins.createOrResetSql("pos_acme_app", "it's-quoted-1A", "pos_acme", true))
+        // AZ-2: Azure SQL takes CREATE LOGIN only alone in its batch: one statement, chosen by whether the login exists.
+        assertThat(DatabaseLogins.azureSqlLoginSql("pos_acme_app", PASSWORD, false))
+                .isEqualTo("CREATE LOGIN [pos_acme_app] WITH PASSWORD = N'" + PASSWORD + "'");
+        assertThat(DatabaseLogins.azureSqlLoginSql("pos_acme_app", PASSWORD, true))
+                .isEqualTo("ALTER LOGIN [pos_acme_app] WITH PASSWORD = N'" + PASSWORD + "'");
+        assertThatThrownBy(() -> DatabaseLogins.azureSqlLoginSql("pos_acme_app", "it's-quoted-1A", false))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("it's");
+        assertThatThrownBy(() -> DatabaseLogins.azureSqlLoginSql("Bad Login", PASSWORD, false))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
