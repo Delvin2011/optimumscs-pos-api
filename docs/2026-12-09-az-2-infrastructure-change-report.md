@@ -53,7 +53,10 @@ Confirmed with the owner before the work:
   fetched fresh on every run and refreshed monthly; the backend also checks our profile's `X-Azure-FDID` (AZ-1).
   Premium with Private Link (~USD 330 a month) was the alternative.
 - **Key Vault:** public endpoint, Entra RBAC only; soft delete and purge protection; diagnostic logs to law-pos.
-- **Front Door's health probe:** `/health/live` at the backend's own address.
+- **Front Door's health probes:** `/health/live` at the backend's own address; `/pos/login` at the frontend's.
+- **Follow-up from the frontend's AZ-3 report:** `POS_FRONT_DOOR_ID` on `ca-pos-prod-frontend` is the same Front Door
+  ID as the backend's `APP_FORWARDED_FRONTDOORID`, and the frontend origin group's probe moved from `/` to
+  `/pos/login` (Front Door's probes don't carry the ID, so `/` would answer 404 once the frontend checks it).
 - **Shared resource group:** `rs-pos-shared` (it holds the zone, the registry and law-pos); `afd-pos` goes there too.
   `rg-pos-shared` exists, is empty and isn't used.
 - **Health checks:** `/api/health` at a canteen's address; `/api/portal/me` at `admin.` (401 when signed out).

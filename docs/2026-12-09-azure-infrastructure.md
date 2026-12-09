@@ -47,7 +47,8 @@ app registration "POS Vendor Portal"; the GitHub identity gh-pos-prod. (rg-pos-s
   compressed.
 - Everything else goes to the frontend.
 - HTTPS only; HTTP is redirected. Each app is reached at its own Container Apps address (the origin host header).
-- Front Door's health probe: `GET /health/live` at the backend's own address (no database).
+- Front Door's health probes: `GET /health/live` at the backend's own address (no database); `HEAD /pos/login` at
+  the frontend's (Front Door's probes don't carry `X-Azure-FDID`, so the frontend's `/` would answer 404).
 
 ### Only Front Door reaches the apps
 
@@ -55,7 +56,8 @@ Front Door Standard can't use Private Link (that needs Premium). So:
 
 1. Both apps' ingress admits only Front Door's published address ranges (service tag `AzureFrontDoor.Backend`).
 2. Those ranges are shared by every Front Door in Azure, so the backend also refuses any request that doesn't carry
-   **our** profile's id in `X-Azure-FDID` (AZ-1): 404 with an empty body.
+   **our** profile's id in `X-Azure-FDID` (AZ-1): 404 with an empty body. The frontend checks the same id: its
+   `POS_FRONT_DOOR_ID` is the same Front Door ID as the backend's `APP_FORWARDED_FRONTDOORID`.
 
 **Keeping the ranges current:** the deployment command fetches them fresh each time (step 2); the parameter file holds
 none. Microsoft publishes changes weekly; re-run step 2 and step 5 once a month (about 5 minutes), and whenever Front

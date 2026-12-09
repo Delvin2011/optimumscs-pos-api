@@ -118,7 +118,8 @@ resource frontendGroup 'Microsoft.Cdn/profiles/originGroups@2024-02-01' = {
       additionalLatencyInMilliseconds: 50
     }
     healthProbeSettings: {
-      probePath: '/'
+      // Front Door's probes don't carry X-Azure-FDID, so the frontend's / answers 404 (frontend AZ-3).
+      probePath: '/pos/login'
       probeRequestType: 'HEAD'
       probeProtocol: 'Https'
       probeIntervalInSeconds: 100

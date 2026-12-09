@@ -265,6 +265,8 @@ resource frontend 'Microsoft.App/containerApps@2024-03-01' = {
           env: [
             { name: 'PORT', value: '3000' }
             { name: 'HOSTNAME', value: '0.0.0.0' }
+            // The frontend also refuses requests without our Front Door's X-Azure-FDID (frontend AZ-3).
+            { name: 'POS_FRONT_DOOR_ID', value: frontDoorId }
           ]
         }
       ]
