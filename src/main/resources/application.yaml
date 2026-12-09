@@ -64,10 +64,12 @@ springdoc:
     path: /v3/api-docs
 
 cors:
-  # Every customer's address, as a pattern (T1-3), e.g. https://*.pos.optimumscs.com. The app and the API share one
-  # address, but the browser sends its Origin on a POST even on its own site, and behind the gateway the backend sees
-  # itself as another address, so it treats the request as cross-origin: an address not covered gets 403. Required.
-  allowed-origins: ${CORS_ALLOWED_ORIGINS}
+  # The app and the API share one address, but the browser sends its Origin on a POST even on its own site, and behind
+  # the gateway the backend sees itself as another address, so it treats the request as cross-origin. AZ-1: the
+  # request's own address (https://<the customer's host>) is always allowed, so every customer, created at any time,
+  # is covered. Listed here: other origins allowed besides (patterns allowed locally, e.g. https://*.pos.localhost);
+  # empty in Azure, where only exact https origins may be listed. An origin not covered gets 403.
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:}
 
 # T0-2 site locale: business time zone and currency (docs/2026-11-19-site-locale.md). Checked at
 # startup. The SQL report views assume South Africa Standard Time, so the zone must be one that

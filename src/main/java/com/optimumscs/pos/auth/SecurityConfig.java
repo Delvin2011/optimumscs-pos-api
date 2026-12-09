@@ -29,7 +29,6 @@ import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
-import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.util.List;
 
@@ -62,11 +61,15 @@ public class SecurityConfig {
 
     @Bean
     public CorsConfigurationSource corsConfigurationSource(
-            @Value("${cors.allowed-origins}") List<String> allowedOrigins) {
+            @Value("${cors.allowed-origins:}") List<String> allowedOrigins, ClientIpResolver clientIpResolver) {
+        var listed = allowedOrigins.stream().map(String::trim).filter(origin -> !origin.isEmpty()).toList();
+        if (clientIpResolver.frontDoorOnly()) {
+            SameAddressCors.requireExactHttpsOrigins(listed);
+        }
         var cors = new CorsConfiguration();
-        // T1-3: patterns, so one setting covers every customer's address (https://*.pos.localhost locally,
-        // https://*.pos.optimumscs.com in Azure); an exact address is still a valid pattern.
-        cors.setAllowedOriginPatterns(allowedOrigins);
+        // T1-3: patterns allowed (https://*.pos.localhost locally); an exact address is still a valid pattern. AZ-1: the
+        // request's own address is always allowed besides (SameAddressCors), so in Azure the list is empty.
+        cors.setAllowedOriginPatterns(listed);
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         cors.setAllowedHeaders(List.of("*"));
         // Same-site requests the backend sees as cross-origin (see cors.allowed-origins). WS1-1: Retry-After on a
@@ -77,9 +80,7 @@ public class SecurityConfig {
                 RequestContextFilter.HEADER));
         cors.setAllowCredentials(true);
 
-        var source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/**", cors);
-        return source;
+        return new SameAddressCors(cors, clientIpResolver::isTrustedForwarder);
     }
 
     @Bean
