@@ -153,9 +153,9 @@ yours is older than 10 minutes), and removes its database, logins, secrets and p
 | Part | T1-0b / T1-0e sets up |
 |---|---|
 | **The worker** | A Container Apps **job** with the app's image and `ProvisioningWorkerCommand --once`, on a schedule (every minute), or one always-on replica without `--once`. Its own managed identity |
-| **Its database rights** | On the customers' logical server: `dbmanager` and `loginmanager` in `master` for the worker's identity (or a contained provisioner login whose password is in Key Vault). The web app has neither |
-| **New databases** | `PROVISIONING_SQL_SERVER` the logical server; edition and size per plan (an elastic pool, T2); `encrypt=true` |
-| **Secrets** | A Key Vault `SecretStore` (T1-0b) with the same names. The worker's identity may **write** `*-db-*` secrets; the app's identity may read `*-db-login` and `*-db-password` only, never `*-db-migration-*` or the provisioner's (two vaults, or per-secret access) |
+| **Its database rights** | On the customers' logical server: AZ-1: `dbmanager` and `loginmanager` in `master` for the provisioner, a SQL login (`provisioner-db-login`, its password in the OPS vault). The web app has neither |
+| **New databases** | `PROVISIONING_SQL_SERVER` the logical server. AZ-1: in the elastic pool `PROVISIONING_ELASTIC_POOL`; logins with a password only; the stored connection options always encrypted (`docs/2026-12-09-azure-readiness.md`, section 5) |
+| **Secrets** | AZ-1: Key Vault (`APP_SECRETS_SOURCE=key-vault`) with the same names, in two vaults: `kv-pos-prod-app` (`*-db-login`, `*-db-password`, readable by the app) and `kv-pos-prod-ops` (`*-db-migration-*`, the provisioner's; the jobs only). The worker's identity writes both |
 | **Addresses** | `app.customers.base-domain=pos.optimumscs.com`; Front Door's wildcard `*.pos.optimumscs.com` |
 | **The portal session** | Held in memory (T3-1): one web replica, or a shared session store before scaling out |
 
