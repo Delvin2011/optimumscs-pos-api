@@ -1,5 +1,5 @@
 -- AZ-2 one-off step, run once by the owner (docs/2026-12-09-azure-infrastructure.md, step 9), connected to master on
--- sql-pos-prod as a member of pos-sql-admins. Creates the platform login (used by the backend and the jobs) and the
+-- sql-optimumscs-pos-prod as a member of pos-sql-admins. Creates the platform login (used by the backend and the jobs) and the
 -- provisioner login (used by the provisioning job: creates canteen databases and their logins).
 --
 -- The values come from environment variables the doc's commands fill from Key Vault; nothing is typed:

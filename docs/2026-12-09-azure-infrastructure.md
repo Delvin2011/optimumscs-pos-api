@@ -12,15 +12,15 @@ references.
 | Local stack | Azure | Resource group |
 |---|---|---|
 | Caddy | Front Door Standard `afd-pos`, endpoint `pos-prod`, domain `*.pos.optimumscs.com` | rs-pos-shared |
-| `backend` | Container App `ca-pos-prod-backend` | rg-pos-prod |
-| `frontend` | Container App `ca-pos-prod-frontend` | rg-pos-prod |
-| `provisioner` | Container Apps job `caj-pos-prod-provision` (every minute) | rg-pos-prod |
-| `up.ps1`'s customer update | Container Apps job `caj-pos-prod-migrate` (started by the release pipeline) | rg-pos-prod |
-| `sql` | Azure SQL `sql-pos-prod`, elastic pool `ep-pos-prod`, `pos_platform` | rg-pos-prod |
-| `.secrets`, `stack.env` | Key Vaults `kv-pos-prod-app`, `kv-pos-prod-ops` | rg-pos-prod |
-| the Docker network | `vnet-pos-prod` | rg-pos-prod |
+| `backend` | Container App `ca-pos-prod-backend` | rs-pos-prod |
+| `frontend` | Container App `ca-pos-prod-frontend` | rs-pos-prod |
+| `provisioner` | Container Apps job `caj-pos-prod-provision` (every minute) | rs-pos-prod |
+| `up.ps1`'s customer update | Container Apps job `caj-pos-prod-migrate` (started by the release pipeline) | rs-pos-prod |
+| `sql` | Azure SQL `sql-optimumscs-pos-prod`, elastic pool `ep-pos-prod`, `pos_platform` | rs-pos-prod |
+| `.secrets`, `stack.env` | Key Vaults `kv-pos-prod-app`, `kv-pos-prod-ops` | rs-pos-prod |
+| the Docker network | `vnet-pos-prod` | rs-pos-prod |
 
-Already there and only referenced (never created or renamed): rg-pos-prod; rs-pos-shared with the DNS zone
+Already there and only referenced (never created or renamed): rs-pos-prod; rs-pos-shared with the DNS zone
 `pos.optimumscs.com`, the registry `optimumscspos` and the workspace `law-pos`; the Entra group pos-sql-admins; the
 app registration "POS Vendor Portal"; the GitHub identity gh-pos-prod. (rg-pos-shared exists but is empty and unused.)
 
@@ -33,7 +33,7 @@ app registration "POS Vendor Portal"; the GitHub identity gh-pos-prod. (rg-pos-s
 | `modules/network.bicep` | `vnet-pos-prod` 10.60.0.0/22; `snet-aca` 10.60.0.0/23 (Container Apps; a workload-profiles environment needs at least a /27, a /23 leaves room); `snet-pe` 10.60.2.0/27 (private endpoints); private DNS zone `privatelink.database.windows.net` linked to the vnet | SQL is reached privately |
 | `modules/identity.bicep` | `id-pos-prod-app` (the two apps), `id-pos-prod-jobs` (the two jobs) | Managed identities: no connection secrets |
 | `modules/keyvault.bicep` | Both vaults: role-based access only, soft delete (90 days), purge protection, public endpoint, audit logs to `law-pos`; the OPS vault may be read by deployments (the SQL admin login) | AZ-1's two vaults |
-| `modules/access.bicep` | The role assignments in rg-pos-prod (section 2) | |
+| `modules/access.bicep` | The role assignments in rs-pos-prod (section 2) | |
 | `modules/registry-access.bicep` | AcrPull and AcrPush on the registry | The registry is in another resource group |
 | `modules/sql.bicep` | Server (public access off, Entra admin pos-sql-admins, SQL authentication on), private endpoint, pool Standard 50 eDTU / 50 GB (one database up to 50), `pos_platform` in the pool, backups 14 days + weekly kept 12 weeks, auditing to `law-pos` | |
 | `modules/containerapps.bicep` | Environment `cae-pos-prod` (workload profiles, Consumption, in `snet-aca`, logs to `law-pos`), the two apps, the two jobs | |
@@ -125,6 +125,7 @@ job, and never deploys templates. Its roles could list an app's secrets, but the
 | `registryName`, `workspaceName`, `zoneName`, `frontDoorProfileName` | `optimumscspos`, `law-pos`, `pos.optimumscs.com`, `afd-pos` |
 | `baseDomain`, `portalHost` | `pos.optimumscs.com`, `admin.pos.optimumscs.com` |
 | `vnetAddressPrefix`, `containerAppsSubnetPrefix`, `privateEndpointsSubnetPrefix` | `10.60.0.0/22`, `10.60.0.0/23`, `10.60.2.0/27` |
+| `sqlServerName` | `sql-optimumscs-pos-prod` (globally unique; the doc's commands read it as `$SQL`) |
 | `poolEdition`, `poolDtu`, `poolMaxSizeGb`, `perDatabaseMaxDtu` | `Standard`, `50`, `50`, `50` |
 | `backupRetentionDays`, `longTermWeeklyRetention` | `14`, `P12W` |
 | `backendCpu`/`Memory`, `frontendCpu`/`Memory`, `frontendMinReplicas`/`MaxReplicas` | `1.0`/`2Gi`, `0.5`/`1Gi`, `1`/`2` (the backend is always exactly 1: portal sessions are in memory) |
@@ -137,17 +138,23 @@ job, and never deploys templates. Its roles could list an app's secrets, but the
 Everything runs in **Azure Cloud Shell, Bash** (portal, top bar, the `>_` button; choose Bash). Commands are copied
 whole. Nothing asks you to type a secret on a command line.
 
+**Prerequisites:** Subscription must be Pay-As-You-Go (Front Door isn't allowed on Free Trial).
+
 ### Step 0. Get the templates
 
 ```bash
 git clone <the POS_BE repository URL> pos-be && cd pos-be && git checkout release
 az account set --subscription fca24675-82ad-41b1-bad6-96797b8a80b1
+SQL=$(sed -n "s/^param sqlServerName = '\([^']*\)'.*/\1/p" infra/prod.bicepparam); echo "$SQL"
 ```
+
+The last line prints `sql-optimumscs-pos-prod`: the SQL server name, which the SQL commands below use as `$SQL`. In a
+new Cloud Shell session, run the `cd pos-be` and `SQL=` lines again first.
 
 ### Step 1. Check the existing parts
 
 ```bash
-az group show -n rg-pos-prod --query name -o tsv
+az group show -n rs-pos-prod --query name -o tsv
 az network dns zone show -g rs-pos-shared -n pos.optimumscs.com --query name -o tsv
 az acr show -g rs-pos-shared -n optimumscspos --query name -o tsv
 az monitor log-analytics workspace show -g rs-pos-shared -n law-pos --query name -o tsv
@@ -163,6 +170,7 @@ error, stop: something the templates expect is missing.
 ### Step 2. Front Door's current ranges (every run)
 
 ```bash
+set +H   # Cloud Shell Bash: without it, "!contains" below fails as a history expansion
 export AFD_RANGES=$(az network list-service-tags -l southafricanorth \
   --query "values[?name=='AzureFrontDoor.Backend'].properties.addressPrefixes[] | [?!contains(@, ':')]" -o json | tr -d ' \n')
 echo "$AFD_RANGES" | head -c 120; echo
@@ -174,12 +182,12 @@ It prints the start of a list like `["13.73.248.8/29",...`.
 
 ```bash
 export POS_STAGE=foundation
-az deployment group what-if -g rg-pos-prod -n pos-prod -p infra/prod.bicepparam
-az deployment group create  -g rg-pos-prod -n pos-prod -p infra/prod.bicepparam
+az deployment group what-if -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
+az deployment group create  -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
 ```
 
 The preview lists what will be created (two identities, two vaults, diagnostic settings, role assignments); check it,
-then run the second line. **Check:** in the portal, rg-pos-prod shows `kv-pos-prod-app`, `kv-pos-prod-ops`,
+then run the second line. **Check:** in the portal, rs-pos-prod shows `kv-pos-prod-app`, `kv-pos-prod-ops`,
 `id-pos-prod-app`, `id-pos-prod-jobs`. Role assignments can take a few minutes to apply before step 4 works.
 
 ### Step 4. The one-time secrets
@@ -223,12 +231,12 @@ same for `kv-pos-prod-ops` lists four. Never print a value.
 
 ```bash
 export POS_STAGE=full
-current() { az containerapp show -g rg-pos-prod -n "$1" --query "properties.template.containers[0].image" -o tsv 2>/dev/null; }
+current() { az containerapp show -g rs-pos-prod -n "$1" --query "properties.template.containers[0].image" -o tsv 2>/dev/null; }
 B=$(current ca-pos-prod-backend); F=$(current ca-pos-prod-frontend)
 if [ -n "$B" ]; then export BACKEND_IMAGE=$B; else unset BACKEND_IMAGE; fi
 if [ -n "$F" ]; then export FRONTEND_IMAGE=$F; else unset FRONTEND_IMAGE; fi
-az deployment group what-if -g rg-pos-prod -n pos-prod -p infra/prod.bicepparam
-az deployment group create  -g rg-pos-prod -n pos-prod -p infra/prod.bicepparam
+az deployment group what-if -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
+az deployment group create  -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
 ```
 
 (Run step 2 first in the same session.) The first time this takes 20 to 40 minutes (the SQL server and the Front Door
@@ -238,9 +246,9 @@ image back.
 **Check:** the command ends with `"provisioningState": "Succeeded"`. Then:
 
 ```bash
-az deployment group show -g rg-pos-prod -n pos-prod --query properties.outputs -o json
-az containerapp revision list -g rg-pos-prod -n ca-pos-prod-backend --query "[].{name:name, running:properties.runningState}" -o table
-az containerapp revision list -g rg-pos-prod -n ca-pos-prod-frontend --query "[].{name:name, running:properties.runningState}" -o table
+az deployment group show -g rs-pos-prod -n pos-prod --query properties.outputs -o json
+az containerapp revision list -g rs-pos-prod -n ca-pos-prod-backend --query "[].{name:name, running:properties.runningState}" -o table
+az containerapp revision list -g rs-pos-prod -n ca-pos-prod-frontend --query "[].{name:name, running:properties.runningState}" -o table
 ```
 
 The outputs show the Front Door ID, the endpoint and both apps' addresses; both revisions show `Running`.
@@ -276,21 +284,21 @@ break-glass way in (section 5):
 ```bash
 # open (section 5)
 MYIP=$(curl -s https://api.ipify.org)
-az sql server update -g rg-pos-prod -n sql-pos-prod --enable-public-network true -o none
-az sql server firewall-rule create -g rg-pos-prod -s sql-pos-prod -n owner-breakglass --start-ip-address $MYIP --end-ip-address $MYIP -o none
+az sql server update -g rs-pos-prod -n $SQL --enable-public-network true -o none
+az sql server firewall-rule create -g rs-pos-prod -s $SQL -n owner-breakglass --start-ip-address $MYIP --end-ip-address $MYIP -o none
 
 # the values, straight from the vaults into this session (never shown)
 export PLATFORM_DB_PASSWORD=$(az keyvault secret show --vault-name kv-pos-prod-app -n platform-db-password --query value -o tsv)
 export PROVISIONER_DB_LOGIN=$(az keyvault secret show --vault-name kv-pos-prod-ops -n provisioner-db-login --query value -o tsv)
 export PROVISIONER_DB_PASSWORD=$(az keyvault secret show --vault-name kv-pos-prod-ops -n provisioner-db-password --query value -o tsv)
 
-sqlcmd -S sql-pos-prod.database.windows.net -d master       --authentication-method ActiveDirectoryDefault -i infra/sql/bootstrap-master.sql
-sqlcmd -S sql-pos-prod.database.windows.net -d pos_platform --authentication-method ActiveDirectoryDefault -i infra/sql/bootstrap-platform.sql
+sqlcmd -S $SQL.database.windows.net -d master       --authentication-method ActiveDirectoryDefault -i infra/sql/bootstrap-master.sql
+sqlcmd -S $SQL.database.windows.net -d pos_platform --authentication-method ActiveDirectoryDefault -i infra/sql/bootstrap-platform.sql
 unset PLATFORM_DB_PASSWORD PROVISIONER_DB_LOGIN PROVISIONER_DB_PASSWORD
 
 # close
-az sql server firewall-rule delete -g rg-pos-prod -s sql-pos-prod -n owner-breakglass
-az sql server update -g rg-pos-prod -n sql-pos-prod --enable-public-network false -o none
+az sql server firewall-rule delete -g rs-pos-prod -s $SQL -n owner-breakglass
+az sql server update -g rs-pos-prod -n $SQL --enable-public-network false -o none
 ```
 
 Both scripts finish without an error. (A second run reports "already exists" for the logins, which changes nothing.)
@@ -303,11 +311,11 @@ images, so the apps get their real ports and probes and the two jobs are created
 ```bash
 export BACKEND_IMAGE=optimumscspos.azurecr.io/pos-backend:<tag>
 export FRONTEND_IMAGE=optimumscspos.azurecr.io/pos-frontend:<tag>
-az deployment group create -g rg-pos-prod -n pos-prod -p infra/prod.bicepparam
+az deployment group create -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
 ```
 
 (skipping the two `current` lines of step 5). Then start the database update once:
-`az containerapp job start -g rg-pos-prod -n caj-pos-prod-migrate`. From then on the pipeline only swaps images and
+`az containerapp job start -g rs-pos-prod -n caj-pos-prod-migrate`. From then on the pipeline only swaps images and
 starts that job.
 
 **Check:** `https://admin.pos.optimumscs.com` shows the portal; Microsoft sign-in works;
@@ -320,7 +328,7 @@ the portal's address answers portal paths only.)
 **Only Front Door reaches the apps:**
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" https://$(az containerapp show -g rg-pos-prod -n ca-pos-prod-backend --query properties.configuration.ingress.fqdn -o tsv)/health/live
+curl -s -o /dev/null -w "%{http_code}\n" https://$(az containerapp show -g rs-pos-prod -n ca-pos-prod-backend --query properties.configuration.ingress.fqdn -o tsv)/health/live
 ```
 
 From Cloud Shell (not Front Door) this prints `403`.
@@ -356,7 +364,7 @@ passes a client's own header through: report it (AZ-1's fallback is the left-mos
 
 1. In the portal, create the canteen `smoketest`; within about two minutes it shows **ACTIVE** (the provision job runs
    every minute).
-2. `az sql db show -g rg-pos-prod -s sql-pos-prod -n pos_smoketest --query elasticPoolName -o tsv` prints `ep-pos-prod`.
+2. `az sql db show -g rs-pos-prod -s $SQL -n pos_smoketest --query elasticPoolName -o tsv` prints `ep-pos-prod`.
 3. Through the break-glass way in, connected to `master`: `SELECT name FROM sys.sql_logins WHERE name LIKE 'pos_smoketest%'`
    shows `pos_smoketest_app` and `pos_smoketest_migrate`; connected to `pos_platform`:
    `SELECT connection_options FROM tenant_databases WHERE database_name = 'pos_smoketest'` shows
@@ -371,16 +379,16 @@ SQL has no public access. To connect yourself (a query, step 9, a smoke test):
 
 ```bash
 MYIP=$(curl -s https://api.ipify.org)
-az sql server update -g rg-pos-prod -n sql-pos-prod --enable-public-network true -o none
-az sql server firewall-rule create -g rg-pos-prod -s sql-pos-prod -n owner-breakglass --start-ip-address $MYIP --end-ip-address $MYIP -o none
-sqlcmd -S sql-pos-prod.database.windows.net -d <database> --authentication-method ActiveDirectoryDefault
+az sql server update -g rs-pos-prod -n $SQL --enable-public-network true -o none
+az sql server firewall-rule create -g rs-pos-prod -s $SQL -n owner-breakglass --start-ip-address $MYIP --end-ip-address $MYIP -o none
+sqlcmd -S $SQL.database.windows.net -d <database> --authentication-method ActiveDirectoryDefault
 ```
 
 Sign-in is with your Entra account (a member of pos-sql-admins). **Always close it afterwards:**
 
 ```bash
-az sql server firewall-rule delete -g rg-pos-prod -s sql-pos-prod -n owner-breakglass
-az sql server update -g rg-pos-prod -n sql-pos-prod --enable-public-network false -o none
+az sql server firewall-rule delete -g rs-pos-prod -s $SQL -n owner-breakglass
+az sql server update -g rs-pos-prod -n $SQL --enable-public-network false -o none
 ```
 
 From your own PC instead of Cloud Shell: use your PC's address in the firewall rule and SQL Server Management Studio
@@ -394,9 +402,9 @@ worker creates starts with Azure's default (7 days, no weekly backups). After cr
 times):
 
 ```bash
-for db in $(az sql db list -g rg-pos-prod -s sql-pos-prod --query "[?name!='master'].name" -o tsv); do
-  az sql db str-policy set -g rg-pos-prod -s sql-pos-prod -n "$db" --retention-days 14 --diffbackup-hours 24 -o none
-  az sql db ltr-policy set -g rg-pos-prod -s sql-pos-prod -n "$db" --weekly-retention P12W -o none
+for db in $(az sql db list -g rs-pos-prod -s $SQL --query "[?name!='master'].name" -o tsv); do
+  az sql db str-policy set -g rs-pos-prod -s $SQL -n "$db" --retention-days 14 --diffbackup-hours 24 -o none
+  az sql db ltr-policy set -g rs-pos-prod -s $SQL -n "$db" --weekly-retention P12W -o none
   echo "backups set: $db"
 done
 ```
@@ -434,7 +442,7 @@ USD list prices; South Africa North is usually 10 to 25 % higher. Check in the A
 1. Create `rg-pos-uat`, an Entra app registration for the UAT portal and a GitHub identity gh-pos-uat.
 2. Copy `infra/prod.bicepparam` to `infra/uat.bicepparam` and change: `env = 'uat'`; `baseDomain =
    'uat.pos.optimumscs.com'`; `portalHost = 'admin.uat.pos.optimumscs.com'`; `vnetAddressPrefix = '10.61.0.0/22'` and
-   the two subnets; `portalClientId`, `githubPrincipalId`; smaller sizes (`backendCpu '0.5'`, `backendMemory '1Gi'`,
+   the two subnets; `sqlServerName = 'sql-optimumscs-pos-uat'`; `portalClientId`, `githubPrincipalId`; smaller sizes (`backendCpu '0.5'`, `backendMemory '1Gi'`,
    `frontendMinReplicas 0`), `provisionSchedule '*/5 * * * *'`, `backupRetentionDays 7`, `longTermWeeklyRetention ''`;
    optionally `poolEdition 'Basic'`.
 3. Run steps 1 to 11 with `-g rg-pos-uat -n pos-uat -p infra/uat.bicepparam` and the `uat` names. UAT shares the Front

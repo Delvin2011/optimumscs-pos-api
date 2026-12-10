@@ -1,5 +1,5 @@
 // AZ-2: the canteen POS in Azure, one environment per run (docs/2026-12-09-azure-infrastructure.md).
-// Deployed to the environment's resource group (rg-pos-prod); the Front Door profile, its routing and the registry
+// Deployed to the environment's resource group (rs-pos-prod); the Front Door profile, its routing and the registry
 // roles go to the shared resource group, where the DNS zone, the registry and law-pos already are.
 //
 // Two stages on the first run:
@@ -36,6 +36,8 @@ param vnetAddressPrefix string
 param containerAppsSubnetPrefix string
 param privateEndpointsSubnetPrefix string
 
+@description('The SQL server name: globally unique in Azure, so set per environment rather than derived from env.')
+param sqlServerName string
 param poolEdition string
 param poolDtu int
 param poolMaxSizeGb int
@@ -115,6 +117,7 @@ module sql 'modules/sql.bicep' = if (full) {
   name: 'pos-${env}-sql'
   params: {
     env: env
+    serverName: sqlServerName
     location: location
     tenantId: tenantId
     // Read from the OPS vault at deploy time: never in a file or an output.

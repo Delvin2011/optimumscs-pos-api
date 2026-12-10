@@ -90,12 +90,12 @@ Made in the work:
 |---|---|---|
 | Front Door profile, endpoint, domain | `afd-pos`, `pos-prod`, `*.pos.optimumscs.com` | rs-pos-shared |
 | DNS records | `_dnsauth` (TXT), `*` (CNAME) in `pos.optimumscs.com` | rs-pos-shared |
-| Virtual network, subnets | `vnet-pos-prod` 10.60.0.0/22; `snet-aca` /23, `snet-pe` /27 | rg-pos-prod |
-| SQL server, pool, platform database | `sql-pos-prod`, `ep-pos-prod`, `pos_platform` | rg-pos-prod |
-| Key Vaults | `kv-pos-prod-app`, `kv-pos-prod-ops` | rg-pos-prod |
-| Identities | `id-pos-prod-app`, `id-pos-prod-jobs` | rg-pos-prod |
-| Container Apps environment | `cae-pos-prod` | rg-pos-prod |
-| Apps, jobs | `ca-pos-prod-backend`, `ca-pos-prod-frontend`; `caj-pos-prod-migrate`, `caj-pos-prod-provision` | rg-pos-prod |
+| Virtual network, subnets | `vnet-pos-prod` 10.60.0.0/22; `snet-aca` /23, `snet-pe` /27 | rs-pos-prod |
+| SQL server, pool, platform database | `sql-optimumscs-pos-prod`, `ep-pos-prod`, `pos_platform` | rs-pos-prod |
+| Key Vaults | `kv-pos-prod-app`, `kv-pos-prod-ops` | rs-pos-prod |
+| Identities | `id-pos-prod-app`, `id-pos-prod-jobs` | rs-pos-prod |
+| Container Apps environment | `cae-pos-prod` | rs-pos-prod |
+| Apps, jobs | `ca-pos-prod-backend`, `ca-pos-prod-frontend`; `caj-pos-prod-migrate`, `caj-pos-prod-provision` | rs-pos-prod |
 
 ## Role assignments
 

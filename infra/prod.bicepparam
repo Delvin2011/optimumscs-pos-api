@@ -32,6 +32,10 @@ param vnetAddressPrefix = '10.60.0.0/22'
 param containerAppsSubnetPrefix = '10.60.0.0/23'
 param privateEndpointsSubnetPrefix = '10.60.2.0/27'
 
+// Globally unique in Azure. The private endpoint and the apps' and jobs' JDBC URLs get it through the deployment; the
+// doc's commands read it from here (step 0).
+param sqlServerName = 'sql-optimumscs-pos-prod'
+
 // 10 to 20 small canteens: Standard 50 eDTU shared, one database up to all 50.
 param poolEdition = 'Standard'
 param poolDtu = 50
