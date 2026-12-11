@@ -310,18 +310,44 @@ Both scripts finish without an error. (A second run reports "already exists" for
 
 ### Step 10. The first release
 
-The release pipeline (AZ-3) pushes the images. The **first** time, run step 2 and step 5 once more with the real
-images, so the apps get their real ports and probes and the two jobs are created:
+The backend's release pipeline is `.github/workflows/release-prod.yml` (T1-0e). A push to `release` starts it, and
+so does GitHub, Actions, release-prod, Run workflow. It runs check-all, builds the image, then waits for your approval
+(the `production` environment). A push deploys only when the `production` environment's variable `PROD_DEPLOY_MODE`
+is `deploy`; when it is `build-only` or missing, the run pushes the image and stops. A run started by hand uses its
+**mode** instead. First release: leave `PROD_DEPLOY_MODE` as build-only; after doc step 10, set it to deploy (GitHub,
+Settings, Environments, production, Environment variables).
 
-```bash
-export BACKEND_IMAGE=optimumscspos.azurecr.io/pos-backend:<tag>
-export FRONTEND_IMAGE=optimumscspos.azurecr.io/pos-frontend:<tag>
-az deployment group create -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
-```
+The **first** time the two jobs don't exist yet, so:
 
-(skipping the two `current` lines of step 5). Then start the database update once:
-`az containerapp job start -g rs-pos-prod -n caj-pos-prod-migrate`. From then on the pipeline only swaps images and
-starts that job.
+1. Actions, release-prod, Run workflow on `release`: mode **build-only**. Approve the release job. It pushes the image
+   and stops; its summary shows the image name, `optimumscspos.azurecr.io/pos-backend:<commit>`. Copy it, and the
+   frontend's image name from the frontend's pipeline.
+2. In Cloud Shell (step 0's folder), run step 2, then step 5 with the two images instead of its two `current` lines:
+
+   ```bash
+   export POS_STAGE=full
+   export BACKEND_IMAGE=optimumscspos.azurecr.io/pos-backend:<commit>
+   export FRONTEND_IMAGE=optimumscspos.azurecr.io/pos-frontend:<tag>
+   az deployment group what-if -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
+   az deployment group create  -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
+   ```
+
+   The apps get their real ports and probes, and the two jobs are created.
+3. Start the database update once and check it:
+
+   ```bash
+   E=$(az containerapp job start -g rs-pos-prod -n caj-pos-prod-migrate --query name -o tsv); echo "$E"
+   az containerapp job execution show -g rs-pos-prod -n caj-pos-prod-migrate --job-execution-name "$E" --query properties.status -o tsv
+   az containerapp job logs show -g rs-pos-prod -n caj-pos-prod-migrate --execution "$E" --container migrate
+   ```
+
+   Repeat the second line until it prints `Succeeded`; the third shows its output.
+
+From then on each run, once approved, updates the database (`caj-pos-prod-migrate`, which must succeed), then the
+backend (its new revision must be running and healthy), then `caj-pos-prod-provision`, and checks through Front Door
+that `$SMOKE_BASE_URL/api/portal/me` answers 401. `SMOKE_BASE_URL` is an optional variable of the `production`
+environment (default `https://admin.pos.optimumscs.co.za`). Until the domain is live (step 6), run it by hand with
+**skip-smoke**.
 
 **Check:** `https://admin.pos.optimumscs.co.za` shows the portal; Microsoft sign-in works;
 `https://admin.pos.optimumscs.co.za/api/portal/me` answers 401 when not signed in. Once the demo canteen exists,
@@ -443,6 +469,18 @@ USD list prices; South Africa North is usually 10 to 25 % higher. Check in the A
 - **Front Door's ranges:** steps 2 and 5, monthly.
 - **The wildcard certificate:** before the expiry noted in step 6, Domains, `*.pos.optimumscs.co.za`, Revalidate, then
   rerun step 5 so the deployment writes the new `_dnsauth.pos` token; check step 6 again.
+- **Rolling back the backend:** point the app and the two jobs at an earlier image:
+
+  ```bash
+  P=optimumscspos.azurecr.io/pos-backend:<earlier commit>
+  az containerapp update     -g rs-pos-prod -n ca-pos-prod-backend    --container-name backend   --image $P
+  az containerapp job update -g rs-pos-prod -n caj-pos-prod-migrate   --container-name migrate   --image $P
+  az containerapp job update -g rs-pos-prod -n caj-pos-prod-provision --container-name provision --image $P
+  ```
+
+  or re-run that commit's release-prod run (Actions, the run, Re-run all jobs; its image is already in the registry
+  and is used as it is). Database updates only go forward: nothing undoes a migration, and the earlier version runs on
+  the newer schema. Roll back only to a version that works with it; otherwise fix forward.
 
 ## 9. Adding UAT later
 
@@ -455,16 +493,22 @@ USD list prices; South Africa North is usually 10 to 25 % higher. Check in the A
 3. Run steps 1 to 11 with `-g rs-pos-uat -n pos-uat -p infra/uat.bicepparam` and the `uat` names. UAT shares the Front
    Door profile (no second base fee), the registry and `law-pos`; it gets its own vaults, SQL server, pool and apps.
 
-## 10. Open items for the release pipeline (AZ-3)
+## 10. The release pipeline (AZ-3): done and remaining
 
-- The first release needs step 10's one-off run with the real images; afterwards the pipeline swaps images
-  (`az containerapp update --image`, `az containerapp job update --image`) and starts `caj-pos-prod-migrate`, waiting
-  for it to succeed before the new backend revision.
-- Image names in the registry: `pos-backend`, `pos-frontend` are assumed above; the pipeline decides.
-- The pipeline signs in as gh-pos-prod with the GitHub `production` environment's federated credential; it never
-  needs a secret.
+Done (T1-0e, `.github/workflows/release-prod.yml`, step 10):
+- The first release's one-off run (step 10); afterwards the pipeline swaps images and starts `caj-pos-prod-migrate`,
+  waiting for it to succeed before the new backend revision.
+- Image name `pos-backend`, tagged with the commit (never `latest`; a tag already in the registry is never pushed
+  again).
+- It signs in as gh-pos-prod with the `production` environment's federated credential; no secret.
+- A push deploys only when the `production` environment's `PROD_DEPLOY_MODE` is `deploy` (missing: build-only).
+- Pull requests to `feature/infrastructureUpdatesBE` and `release` run check-all (`.github/workflows/checks.yml`).
+
+Remaining:
+- On GitHub, check-all runs its backend steps (with a throwaway SQL Server). The frontend's steps and the local stack's
+  (smoke, stack e2e) need POS_FE's repository and the Docker stack: they stay a local check before merging.
+- The frontend's image (`pos-frontend`) and its release: the frontend repository's own pipeline.
 - After each canteen is created, section 6 (backups); automating it would give the jobs' identity a SQL role on the
   server: a decision for later.
-- Front Door's managed certificate on a wildcard domain: Microsoft documents automatic renewal when the CNAME points
-  straight at the endpoint (it does); some report wildcard renewals needing re-validation. Check step 6's status
-  monthly; a Key Vault certificate is the fallback.
+- Front Door's managed certificate on the wildcard domain isn't renewed automatically (section 8): check step 6's
+  expiry date monthly; a Key Vault certificate is the fallback.

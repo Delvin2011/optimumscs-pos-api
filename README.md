@@ -65,8 +65,11 @@ customer's first admin comes from the operator's first-admin command: see
 
 The integration tests run against a real SQL Server database and delete data, so they always
 use their own database: `TEST_DATASOURCE_URL` when set, otherwise `PosTest` on the
-local server. A database whose name doesn't contain "test" is refused. Create the empty database
-once; the tests migrate it when they start and serve it as customer `test` at `localhost`, as the app serves every
+local server. A database whose name doesn't contain "test" is refused. Create the database once
+and build it on the full migration path, which has the demo data the tests use (an empty database left to the tests
+gets the B116 baseline, without it): `./mvnw flyway:migrate` with `FLYWAY_URL` naming it
+(`docs/2026-11-11-running-flyway-locally.md`). `.github/workflows/checks.yml` builds one from scratch. The tests then
+migrate it when they start and serve it as customer `test` at `localhost`, as the app serves every
 customer (`support/tenancy/SuiteCustomer`). Until 2026-11-27 it was `BeaconculinaryTest`: once the suite passes on
 `PosTest`, drop the old one (`DROP DATABASE [BeaconculinaryTest];` in SSMS or sqlcmd).
 
