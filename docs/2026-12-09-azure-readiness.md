@@ -4,8 +4,8 @@ What the backend needs to run in Azure production: Azure Front Door in front of 
 Key Vault, customer databases in an Azure SQL elastic pool. AZ-1 is the app code only; AZ-2 builds the templates and
 sets the values below. Locally nothing changes: every new setting defaults to today's behaviour.
 
-Production names: base domain `pos.optimumscs.com`, customers at `<slug>.pos.optimumscs.com`, the portal at
-`admin.pos.optimumscs.com`; vaults `kv-pos-prod-app` and `kv-pos-prod-ops`; identities `id-pos-prod-app` (the web
+Production names: base domain `pos.optimumscs.co.za`, customers at `<slug>.pos.optimumscs.co.za`, the portal at
+`admin.pos.optimumscs.co.za`; vaults `kv-pos-prod-app` and `kv-pos-prod-ops`; identities `id-pos-prod-app` (the web
 app) and `id-pos-prod-jobs` (the provisioning worker and the migration job).
 
 ## 1. Secrets in Key Vault

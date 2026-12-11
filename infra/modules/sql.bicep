@@ -6,6 +6,8 @@
 // creates later get theirs from the owner's step in docs/…-azure-infrastructure.md (section "Backups for new canteens").
 
 param env string
+@description('The SQL server name: globally unique in Azure (prod.bicepparam sqlServerName).')
+param serverName string
 param location string
 param tenantId string
 @secure()
@@ -38,7 +40,7 @@ param workspaceId string
 var collation = 'SQL_Latin1_General_CP1_CI_AS'
 
 resource server 'Microsoft.Sql/servers@2023-08-01' = {
-  name: 'sql-pos-${env}'
+  name: serverName
   location: location
   properties: {
     administratorLogin: adminLogin

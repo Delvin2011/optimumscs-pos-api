@@ -39,3 +39,7 @@ build/
 
 ### VS Code ###
 .vscode/
+# Local run logs and scratch SQL, never committed.
+/app.log
+/app-run.log
+/script.sql

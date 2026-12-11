@@ -7,9 +7,9 @@
 
 param env string
 param profileName string
-@description('The existing DNS zone, e.g. pos.optimumscs.com.')
+@description('The existing DNS zone, e.g. optimumscs.co.za.')
 param zoneName string
-@description('The customers\' base domain: the zone itself (prod) or a name under it (uat.pos.optimumscs.com).')
+@description('The customers\' base domain: the zone itself or a name under it (prod: pos.optimumscs.co.za).')
 param baseDomain string
 param backendAddress string
 param frontendAddress string

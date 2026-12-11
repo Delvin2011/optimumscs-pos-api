@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  *      org.springframework.boot.loader.launch.PropertiesLauncher &lt;action&gt; [options]
  *
  *   migrate
- *   register --slug acme --name "Acme Foods" --host acme.pos.optimumscs.com [--host ...]
+ *   register --slug acme --name "Acme Foods" --host acme.pos.optimumscs.co.za [--host ...]
  *            --db-server sql-pos.database.windows.net [--db-port 1433] --db-name pos [--db-options "encrypt=true"]
  *            --login-secret acme-db-login --password-secret acme-db-password
  *            --built-from-baseline true|false [--collation SQL_Latin1_General_CP1_CI_AS] [--status ACTIVE]
