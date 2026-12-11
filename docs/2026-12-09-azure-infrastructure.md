@@ -11,7 +11,7 @@ references.
 
 | Local stack | Azure | Resource group |
 |---|---|---|
-| Caddy | Front Door Standard `afd-pos`, endpoint `pos-prod`, domain `*.pos.optimumscs.com` | rs-pos-shared |
+| Caddy | Front Door Standard `afd-pos`, endpoint `pos-prod`, domain `*.pos.optimumscs.co.za` | rs-pos-shared |
 | `backend` | Container App `ca-pos-prod-backend` | rs-pos-prod |
 | `frontend` | Container App `ca-pos-prod-frontend` | rs-pos-prod |
 | `provisioner` | Container Apps job `caj-pos-prod-provision` (every minute) | rs-pos-prod |
@@ -21,7 +21,7 @@ references.
 | the Docker network | `vnet-pos-prod` | rs-pos-prod |
 
 Already there and only referenced (never created or renamed): rs-pos-prod; rs-pos-shared with the DNS zone
-`pos.optimumscs.com`, the registry `optimumscspos` and the workspace `law-pos`; the Entra group pos-sql-admins; the
+`optimumscs.co.za` (the whole domain, delegated), the registry `optimumscspos` and the workspace `law-pos`; the Entra group pos-sql-admins; the
 app registration "POS Vendor Portal"; the GitHub identity gh-pos-prod. (rg-pos-shared exists but is empty and unused.)
 
 ### The files
@@ -38,12 +38,12 @@ app registration "POS Vendor Portal"; the GitHub identity gh-pos-prod. (rg-pos-s
 | `modules/sql.bicep` | Server (public access off, Entra admin pos-sql-admins, SQL authentication on), private endpoint, pool Standard 50 eDTU / 50 GB (one database up to 50), `pos_platform` in the pool, backups 14 days + weekly kept 12 weeks, auditing to `law-pos` | |
 | `modules/containerapps.bicep` | Environment `cae-pos-prod` (workload profiles, Consumption, in `snet-aca`, logs to `law-pos`), the two apps, the two jobs | |
 | `modules/frontdoor-profile.bicep` | `afd-pos` Standard, origin timeout 240 s; outputs the Front Door ID | The backend needs the ID before the routes exist |
-| `modules/frontdoor-routes.bicep` | Endpoint `pos-prod`; custom domain `*.pos.optimumscs.com` with an AFD managed certificate; the `_dnsauth` TXT and `*` CNAME records; origin groups; the `/api` rewrite; the routes | |
+| `modules/frontdoor-routes.bicep` | Endpoint `pos-prod`; custom domain `*.pos.optimumscs.co.za` with an AFD managed certificate; the `_dnsauth.pos` TXT and `*.pos` CNAME records in the zone; origin groups; the `/api` rewrite; the routes | |
 | `infra/sql/bootstrap-master.sql`, `bootstrap-platform.sql` | The logins `pos_platform` and the provisioner (step 9) | Bicep can't create SQL logins |
 
 ### Routing (as Caddy does locally)
 
-- `https://<canteen or admin>.pos.optimumscs.com/api/*` goes to the backend with `/api` removed; nothing cached or
+- `https://<canteen or admin>.pos.optimumscs.co.za/api/*` goes to the backend with `/api` removed; nothing cached or
   compressed.
 - Everything else goes to the frontend.
 - HTTPS only; HTTP is redirected. Each app is reached at its own Container Apps address (the origin host header).
@@ -66,8 +66,8 @@ Door reports the backend unhealthy while the app itself is running.
 ### The apps' settings
 
 Exactly AZ-1's doc, plus: `SPRING_PROFILES_ACTIVE=prod`, `COOKIE_PATHPREFIX=/api`, `POS_OFFLINE_ENABLED=true`,
-`APP_CUSTOMERS_BASEDOMAIN=pos.optimumscs.com`, `APP_PORTAL_ENABLED=true`, `APP_PORTAL_HOSTS=admin.pos.optimumscs.com`,
-`APP_PORTAL_BASEURL=https://admin.pos.optimumscs.com`, the portal's tenant and client ids, `APP_SSE_KEEPALIVEINTERVAL=25s`,
+`APP_CUSTOMERS_BASEDOMAIN=pos.optimumscs.co.za`, `APP_PORTAL_ENABLED=true`, `APP_PORTAL_HOSTS=admin.pos.optimumscs.co.za`,
+`APP_PORTAL_BASEURL=https://admin.pos.optimumscs.co.za`, the portal's tenant and client ids, `APP_SSE_KEEPALIVEINTERVAL=25s`,
 `LOGIN_PROTECTION_MODE=enforce`, `SECURITY_DEVICETRUST_MODE=required`. `CORS_ALLOWED_ORIGINS` is not set (AZ-1: a
 customer's own address is always allowed). `APP_TENANCY_PLATFORMHOSTS` is `localhost` plus the backend's own Container
 Apps address.
@@ -122,8 +122,8 @@ job, and never deploys templates. Its roles could list an app's secrets, but the
 | `tenantId`, `ownerObjectId`, `githubPrincipalId` | the tenant, the owner, gh-pos-prod |
 | `sqlAdminsGroupName`, `sqlAdminsGroupObjectId` | `pos-sql-admins` and its id |
 | `portalClientId` | POS Vendor Portal's client id |
-| `registryName`, `workspaceName`, `zoneName`, `frontDoorProfileName` | `optimumscspos`, `law-pos`, `pos.optimumscs.com`, `afd-pos` |
-| `baseDomain`, `portalHost` | `pos.optimumscs.com`, `admin.pos.optimumscs.com` |
+| `registryName`, `workspaceName`, `zoneName`, `frontDoorProfileName` | `optimumscspos`, `law-pos`, `optimumscs.co.za`, `afd-pos` |
+| `baseDomain`, `portalHost` | `pos.optimumscs.co.za`, `admin.pos.optimumscs.co.za` (both from `posDomain`, the base domain written once) |
 | `vnetAddressPrefix`, `containerAppsSubnetPrefix`, `privateEndpointsSubnetPrefix` | `10.60.0.0/22`, `10.60.0.0/23`, `10.60.2.0/27` |
 | `sqlServerName` | `sql-optimumscs-pos-prod` (globally unique; the doc's commands read it as `$SQL`) |
 | `poolEdition`, `poolDtu`, `poolMaxSizeGb`, `perDatabaseMaxDtu` | `Standard`, `50`, `50`, `50` |
@@ -155,7 +155,7 @@ new Cloud Shell session, run the `cd pos-be` and `SQL=` lines again first.
 
 ```bash
 az group show -n rs-pos-prod --query name -o tsv
-az network dns zone show -g rs-pos-shared -n pos.optimumscs.com --query name -o tsv
+az network dns zone show -g rs-pos-shared -n optimumscs.co.za --query name -o tsv
 az acr show -g rs-pos-shared -n optimumscspos --query name -o tsv
 az monitor log-analytics workspace show -g rs-pos-shared -n law-pos --query name -o tsv
 az ad group show -g pos-sql-admins --query id -o tsv
@@ -255,14 +255,15 @@ The outputs show the Front Door ID, the endpoint and both apps' addresses; both 
 
 ### Step 6. The Front Door domain
 
-Portal, rs-pos-shared, `afd-pos`, Domains: `*.pos.optimumscs.com` shows validation **Approved** and certificate
-**Provisioned**. Allow up to an hour after step 5 (the TXT record is created by the deployment).
+Portal, rs-pos-shared, `afd-pos`, Domains: `*.pos.optimumscs.co.za` shows validation **Approved** and certificate
+**Provisioned**. Allow up to an hour after step 5 (the TXT record `_dnsauth.pos` is created by the deployment).
+A managed certificate for a wildcard is not renewed automatically: note its expiry date shown there (section 8).
 
 ### Step 7. Names resolve through Front Door
 
 ```bash
-nslookup admin.pos.optimumscs.com
-nslookup demo.pos.optimumscs.com
+nslookup admin.pos.optimumscs.co.za
+nslookup demo.pos.optimumscs.co.za
 ```
 
 Both answer with a name ending in `azurefd.net` (the wildcard CNAME).
@@ -271,8 +272,12 @@ Both answer with a name ending in `azurefd.net` (the wildcard CNAME).
 
 Portal, Microsoft Entra ID, App registrations, POS Vendor Portal:
 
-- Authentication, Web, Redirect URIs: add `https://admin.pos.optimumscs.com/api/portal/login/oauth2/code/entra` and
-  `https://admin.pos.optimumscs.com/portal/sign-in`.
+- Authentication, Web, Redirect URIs: add exactly these two (the first is the sign-in return, the second the sign-out
+  return, sent as `post_logout_redirect_uri`, which Entra accepts only if it is listed here):
+  - `https://admin.pos.optimumscs.co.za/api/portal/login/oauth2/code/entra`
+  - `https://admin.pos.optimumscs.co.za/portal/sign-in`
+
+  Remove any `admin.pos.optimumscs.com` address left from before the domain change.
 - Token configuration: optional claim `auth_time` on the ID token (needed to archive a canteen).
 
 ### Step 9. The two SQL logins (once)
@@ -318,9 +323,9 @@ az deployment group create -g rs-pos-prod -n pos-prod -p infra/prod.bicepparam
 `az containerapp job start -g rs-pos-prod -n caj-pos-prod-migrate`. From then on the pipeline only swaps images and
 starts that job.
 
-**Check:** `https://admin.pos.optimumscs.com` shows the portal; Microsoft sign-in works;
-`https://admin.pos.optimumscs.com/api/portal/me` answers 401 when not signed in. Once the demo canteen exists,
-`https://demo.pos.optimumscs.com/api/health` answers `{"status":"UP",…}`. (`/api/health` at `admin.` is 404 by design:
+**Check:** `https://admin.pos.optimumscs.co.za` shows the portal; Microsoft sign-in works;
+`https://admin.pos.optimumscs.co.za/api/portal/me` answers 401 when not signed in. Once the demo canteen exists,
+`https://demo.pos.optimumscs.co.za/api/health` answers `{"status":"UP",…}`. (`/api/health` at `admin.` is 404 by design:
 the portal's address answers portal paths only.)
 
 ### Step 11. Smoke tests after the first release (AZ-1's open items)
@@ -351,7 +356,7 @@ From Cloud Shell (not Front Door) this prints `403`.
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" -H "X-Azure-ClientIP: 203.0.113.9" -H "Content-Type: application/json" \
-  -d '{"email":"nobody@example.test","password":"wrong"}' https://smoketest.pos.optimumscs.com/api/auth/login
+  -d '{"email":"nobody@example.test","password":"wrong"}' https://smoketest.pos.optimumscs.co.za/api/auth/login
 curl -s https://api.ipify.org; echo
 ```
 
@@ -436,16 +441,18 @@ USD list prices; South Africa North is usually 10 to 25 % higher. Check in the A
 - **A secret's value:** run step 4's helper for that one name; the apps pick it up within 30 minutes (or restart the
   revision). Never delete a secret: purge protection keeps its name for 90 days.
 - **Front Door's ranges:** steps 2 and 5, monthly.
+- **The wildcard certificate:** before the expiry noted in step 6, Domains, `*.pos.optimumscs.co.za`, Revalidate, then
+  rerun step 5 so the deployment writes the new `_dnsauth.pos` token; check step 6 again.
 
 ## 9. Adding UAT later
 
-1. Create `rg-pos-uat`, an Entra app registration for the UAT portal and a GitHub identity gh-pos-uat.
-2. Copy `infra/prod.bicepparam` to `infra/uat.bicepparam` and change: `env = 'uat'`; `baseDomain =
-   'uat.pos.optimumscs.com'`; `portalHost = 'admin.uat.pos.optimumscs.com'`; `vnetAddressPrefix = '10.61.0.0/22'` and
+1. Create `rs-pos-uat`, an Entra app registration for the UAT portal and a GitHub identity gh-pos-uat.
+2. Copy `infra/prod.bicepparam` to `infra/uat.bicepparam` and change: `env = 'uat'`; `posDomain =
+   'uat.pos.optimumscs.co.za'` (`baseDomain` and `portalHost` follow); `vnetAddressPrefix = '10.61.0.0/22'` and
    the two subnets; `sqlServerName = 'sql-optimumscs-pos-uat'`; `portalClientId`, `githubPrincipalId`; smaller sizes (`backendCpu '0.5'`, `backendMemory '1Gi'`,
    `frontendMinReplicas 0`), `provisionSchedule '*/5 * * * *'`, `backupRetentionDays 7`, `longTermWeeklyRetention ''`;
    optionally `poolEdition 'Basic'`.
-3. Run steps 1 to 11 with `-g rg-pos-uat -n pos-uat -p infra/uat.bicepparam` and the `uat` names. UAT shares the Front
+3. Run steps 1 to 11 with `-g rs-pos-uat -n pos-uat -p infra/uat.bicepparam` and the `uat` names. UAT shares the Front
    Door profile (no second base fee), the registry and `law-pos`; it gets its own vaults, SQL server, pool and apps.
 
 ## 10. Open items for the release pipeline (AZ-3)

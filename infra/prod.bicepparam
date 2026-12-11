@@ -22,11 +22,14 @@ param portalClientId = '1531bc98-c612-4c5e-bda2-6a2b6067d3f4'
 
 param registryName = 'optimumscspos'
 param workspaceName = 'law-pos'
-param zoneName = 'pos.optimumscs.com'
+param zoneName = 'optimumscs.co.za'
 param frontDoorProfileName = 'afd-pos'
 
-param baseDomain = 'pos.optimumscs.com'
-param portalHost = 'admin.pos.optimumscs.com'
+// The POS's base domain, written once: customers at <slug>.<base domain>, the portal at admin.<base domain>; Front
+// Door's *.<base domain> and its records (*.pos, _dnsauth.pos) go in the zone above.
+var posDomain = 'pos.optimumscs.co.za'
+param baseDomain = posDomain
+param portalHost = 'admin.${posDomain}'
 
 param vnetAddressPrefix = '10.60.0.0/22'
 param containerAppsSubnetPrefix = '10.60.0.0/23'
