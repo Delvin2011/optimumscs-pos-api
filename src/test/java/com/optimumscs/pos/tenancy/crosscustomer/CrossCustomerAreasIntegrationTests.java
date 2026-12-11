@@ -347,16 +347,19 @@ class CrossCustomerAreasIntegrationTests extends MultiCustomerIntegrationTest {
     void reportsAndDashboard_alphasSale_isNotInBravosFigures_evenFromTheCache() throws Exception {
         var item = marker + " pie";
         var a = trader(alpha);
-        var alphaOption = readyOption(alpha, item, "45.00");
+        // Top sellers shows 5 items and other tests' sales stay in the database: priced far above any of theirs, this
+        // one sale is first by value, whatever else sold today.
+        var alphaOption = readyOption(alpha, item, "9999.00");
         var today = LocalDate.now(clock).toString();
         var bravoReading = report(bravo, today);
-        var bravoTopSellers = topSellers(bravo);
+        var bravoTopSellers = topSellers(bravo, "PORTIONS");
 
-        assertThat(sell(a, alphaOption, "45.00", UUID.randomUUID().toString()).getResponse().getStatus()).isEqualTo(201);
+        assertThat(sell(a, alphaOption, "9999.00", UUID.randomUUID().toString()).getResponse().getStatus()).isEqualTo(201);
 
-        assertThat(topSellers(alpha)).as("alpha's own figures").contains(item);
-        assertThat(topSellers(bravo)).as("bravo's figures, unchanged by alpha's sale").doesNotContain(item)
+        assertThat(topSellers(alpha, "VALUE")).as("alpha's own figures").contains(item);
+        assertThat(topSellers(bravo, "PORTIONS")).as("bravo's figures, unchanged by alpha's sale").doesNotContain(item)
                 .isEqualTo(bravoTopSellers);
+        assertThat(topSellers(bravo, "VALUE")).as("bravo's figures by value").doesNotContain(item);
         assertThat(report(bravo, today)).as("bravo's X reading is unchanged by alpha's sale").isEqualTo(bravoReading);
     }
 
@@ -641,8 +644,8 @@ class CrossCustomerAreasIntegrationTests extends MultiCustomerIntegrationTest {
     }
 
     /** The dashboard's top sellers (its figures, without when they were worked out). */
-    private String topSellers(Side side) throws Exception {
-        var result = admin(side, get("/admin/dashboard/sections/top-sellers"));
+    private String topSellers(Side side, String sortBy) throws Exception {
+        var result = admin(side, get("/admin/dashboard/sections/top-sellers").param("sortBy", sortBy));
         assertThat(result.getResponse().getStatus()).as(result.getResponse().getContentAsString()).isEqualTo(200);
         return body(result).get("data").toString();
     }
