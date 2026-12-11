@@ -1,0 +1,86 @@
+# T1-0e: check-all on pull requests to the integration branch and release; also the release pipeline's build job
+# (release-prod.yml calls it with build-image). No Azure access and no secrets: the tests' SQL Server is a throwaway
+# container on the runner, with a password made up for this run. On a runner check-all runs its backend steps
+# (cross-customer tests, then the full suite); the frontend and the local stack (POS_FE's repository, the Docker
+# stack) stay check-all's local steps, run before a slice is merged.
+name: checks
+
+on:
+  pull_request:
+    branches: [feature/infrastructureUpdatesBE, release]
+  workflow_call:
+    inputs:
+      build-image:
+        description: Also build the backend image and keep it as the artifact backend-image.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check-all:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: SQL Server for the tests (throwaway, this runner only)
+        run: |
+          MSSQL_SA_PASSWORD="Ci-$(openssl rand -hex 16)"
+          echo "::add-mask::$MSSQL_SA_PASSWORD"
+          export MSSQL_SA_PASSWORD
+          {
+            echo "SPRING_DATASOURCE_USERNAME=sa"
+            echo "SPRING_DATASOURCE_PASSWORD=$MSSQL_SA_PASSWORD"
+            echo "TEST_DATASOURCE_URL=jdbc:sqlserver://localhost:1433;databaseName=PosTest;encrypt=false;trustServerCertificate=true"
+          } >> "$GITHUB_ENV"
+          # The local stack's image; PosTest's collation (docs/2026-11-22-new-customer-database.md); the business time
+          # zone, as on a developer's server (tests write SYSDATETIME() and compare it with the app's clock).
+          docker run -d --name sql -p 127.0.0.1:1433:1433 -e ACCEPT_EULA=Y -e MSSQL_PID=Developer \
+            -e MSSQL_COLLATION=Latin1_General_CI_AS -e TZ=Africa/Johannesburg -e MSSQL_SA_PASSWORD \
+            mcr.microsoft.com/mssql/server:2022-CU16-ubuntu-22.04
+          sql() { docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" sql /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa "$@"; }
+          for _ in $(seq 1 60); do sql -Q "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
+          sql -Q "CREATE DATABASE PosTest"
+          # The suite needs the full migration path (every V migration, with the demo data), not the B116 baseline an
+          # empty database would get: the Maven plugin reads db/migration only.
+          FLYWAY_URL="jdbc:sqlserver://localhost:1433;databaseName=PosTest;encrypt=false;trustServerCertificate=true" \
+            FLYWAY_USER=sa FLYWAY_PASSWORD="$MSSQL_SA_PASSWORD" ./mvnw -B -q flyway:migrate
+          # The golden-output tests assume test ids in the tens of thousands, as on a long-used PosTest (Golden.java).
+          sql -d PosTest -Q "DECLARE @s nvarchar(max) = N''; SELECT @s += N'DBCC CHECKIDENT (''' + QUOTENAME(SCHEMA_NAME(t.schema_id)) + N'.' + QUOTENAME(t.name) + N''', RESEED, 100000) WITH NO_INFOMSGS; ' FROM sys.tables t JOIN sys.identity_columns c ON c.object_id = t.object_id WHERE ISNULL(CAST(c.last_value AS bigint), 0) < 100000; EXEC (@s);"
+
+      - name: check-all
+        shell: pwsh
+        run: ./devstack/scripts/check-all.ps1 -SkipFrontend -SkipStack
+
+      - name: check-all's logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-all-logs
+          path: |
+            devstack/.logs/
+            target/surefire-reports/
+          retention-days: 7
+
+      - name: Build the image
+        if: inputs.build-image
+        run: |
+          ./mvnw -B -q -DskipTests package
+          docker build -t "pos-backend:$GITHUB_SHA" .
+          docker save "pos-backend:$GITHUB_SHA" | gzip > backend-image.tar.gz
+
+      - name: Keep the image for the release job
+        if: inputs.build-image
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-image
+          path: backend-image.tar.gz
+          retention-days: 1

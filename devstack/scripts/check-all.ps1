@@ -57,7 +57,7 @@ param(
 $ErrorActionPreference = 'Continue'
 
 $started = Get-Date
-$logDir = Join-Path $script:DevstackRoot ('.logs\check-' + $started.ToString('yyyyMMdd-HHmmss'))
+$logDir = Join-Path $script:DevstackRoot ('.logs/check-' + $started.ToString('yyyyMMdd-HHmmss'))
 $null = New-Item -ItemType Directory -Path $logDir -Force
 # The same PowerShell that runs this script runs the stack scripts (5.1 or 7).
 $shell = (Get-Process -Id $PID).Path
@@ -114,7 +114,11 @@ Write-Step "check-all ($($started.ToString('yyyy-MM-dd HH:mm'))); logs in $logDi
 # T1-3: the commit tested, and the memory free at the start.
 $commit = (& git -C $script:RepoRoot rev-parse HEAD 2>$null | Select-Object -First 1)
 $dirty = @(& git -C $script:RepoRoot status --porcelain 2>$null | Where-Object { $_ -notmatch 'app-run\.log' })
-$freeGb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
+# T1-0e: also runs on Linux (PowerShell 7, the GitHub checks with -SkipFrontend -SkipStack). 5.1 (Desktop) has no
+# $IsWindows, and strict mode refuses an unset variable, so it is read only on 7.
+$onWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows
+$mvnw = if ($onWindows) { '.\mvnw.cmd' } else { './mvnw' }
+$freeGb = if ($onWindows) { [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1) } else { '?' }
 Write-Host "   commit $commit$(if ($dirty.Count) { " (plus $($dirty.Count) uncommitted change(s))" }); $freeGb GB memory free"
 if ($config -and -not $SkipStack -and -not $SkipBackend) {
     # T1-3: the stack's containers (SQL Server, backend, frontend) aren't needed by the backend tests; step 8 restarts them.
@@ -129,7 +133,7 @@ if ($config -and -not $SkipStack -and -not $SkipBackend) {
 
 # Totals from the Surefire reports written since $Since.
 function Get-SurefireCounts([datetime] $Since) {
-    $reports = Join-Path $script:RepoRoot 'target\surefire-reports'
+    $reports = Join-Path $script:RepoRoot 'target/surefire-reports'
     $t = 0; $f = 0; $e = 0; $s = 0
     foreach ($xml in Get-ChildItem -LiteralPath $reports -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $Since }) {
         $suite = ([xml](Get-Content -LiteralPath $xml.FullName -Raw)).testsuite
@@ -142,14 +146,14 @@ function Get-SurefireCounts([datetime] $Since) {
 $crossStart = Get-Date
 Invoke-Step 'cross-customer tests' 'cross-customer-tests' {
     Push-Location $script:RepoRoot
-    try { & .\mvnw.cmd test '-Dgroups=cross-customer' '-DfailIfNoTests=true' } finally { Pop-Location }
+    try { & $mvnw test '-Dgroups=cross-customer' '-DfailIfNoTests=true' } finally { Pop-Location }
 } { param($text) Get-SurefireCounts $crossStart } $(if ($SkipBackend) { '-SkipBackend' })
 
 # --- 1. backend ---
 $backendStart = Get-Date
 Invoke-Step 'backend tests' 'backend-tests' {
     Push-Location $script:RepoRoot
-    try { & .\mvnw.cmd test } finally { Pop-Location }
+    try { & $mvnw test } finally { Pop-Location }
 } { param($text) Get-SurefireCounts $backendStart } $(if ($SkipBackend) { '-SkipBackend' })
 
 # --- 2-7. frontend ---

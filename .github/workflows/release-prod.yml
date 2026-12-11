@@ -1,0 +1,177 @@
+# T1-0e: the backend's production release (docs/2026-12-09-azure-infrastructure.md, step 10 and section 10).
+# build: check-all (the pull requests' gate, checks.yml) and the image; no Azure access.
+# release: the GitHub environment `production` (the owner approves), signed in as gh-pos-prod with OIDC (no secrets).
+# It pushes optimumscspos.azurecr.io/pos-backend:<commit>, then swaps images only: the database update job (started,
+# and it must succeed), the backend, the provisioning job; then a check through Front Door. It never deploys templates.
+name: release-prod
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: deploy, or build-only (push the image and stop; the first release, doc step 10)
+        type: choice
+        options: [deploy, build-only]
+        default: deploy
+      skip-smoke:
+        description: Skip the check through Front Door (until the domain is live)
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/checks.yml
+    with:
+      build-image: true
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 100
+    concurrency:
+      group: prod-backend
+      cancel-in-progress: false
+    env:
+      RG: rs-pos-prod
+      REGISTRY: optimumscspos
+      IMAGE: optimumscspos.azurecr.io/pos-backend:${{ github.sha }}
+      APP: ca-pos-prod-backend
+      MIGRATE_JOB: caj-pos-prod-migrate
+      PROVISION_JOB: caj-pos-prod-provision
+      # A push reads the production environment's variable PROD_DEPLOY_MODE (missing: build-only); a run started by
+      # hand uses its mode input.
+      MODE: ${{ inputs.mode || vars.PROD_DEPLOY_MODE || 'build-only' }}
+      SKIP_SMOKE: ${{ inputs.skip-smoke || false }}
+      SMOKE_BASE_URL: ${{ vars.SMOKE_BASE_URL || 'https://admin.pos.optimumscs.co.za' }}
+    steps:
+      - name: Mode
+        run: |
+          case "$MODE" in
+            deploy|build-only) echo "Mode: $MODE" ;;
+            *) echo "::error::PROD_DEPLOY_MODE is '$MODE': it must be build-only or deploy."; exit 1 ;;
+          esac
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: backend-image
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: The jobs exist (not the first release)
+        if: env.MODE == 'deploy'
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors
+          for job in "$MIGRATE_JOB" "$PROVISION_JOB"; do
+            if ! az containerapp job show -g "$RG" -n "$job" --query name -o tsv >/dev/null; then
+              echo "::error::$job doesn't exist yet. Run doc step 10 first (stage 2 with real images)."
+              exit 1
+            fi
+          done
+
+      - name: Push the image (tags are never overwritten)
+        run: |
+          az acr login -n "$REGISTRY"
+          if az acr repository show -n "$REGISTRY" --image "pos-backend:$GITHUB_SHA" -o none 2>/dev/null; then
+            echo "::notice::$IMAGE is already in the registry (a re-run): it is used as it is."
+          else
+            gunzip -c backend-image.tar.gz | docker load
+            docker tag "pos-backend:$GITHUB_SHA" "$IMAGE"
+            docker push "$IMAGE"
+          fi
+          echo "Image: $IMAGE"
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Database update (caj-pos-prod-migrate)
+        if: env.MODE == 'deploy'
+        run: |
+          az containerapp job update -g "$RG" -n "$MIGRATE_JOB" --container-name migrate --image "$IMAGE" -o none
+          execution=$(az containerapp job start -g "$RG" -n "$MIGRATE_JOB" --query name -o tsv)
+          echo "MIGRATION=$execution" >> "$GITHUB_ENV"
+          echo "Execution: $execution"
+          echo "Its logs: az containerapp job logs show -g $RG -n $MIGRATE_JOB --execution $execution --container migrate"
+          # The job's replica timeout is 3600 s.
+          for _ in $(seq 1 260); do
+            status=$(az containerapp job execution show -g "$RG" -n "$MIGRATE_JOB" --job-execution-name "$execution" \
+              --query properties.status -o tsv)
+            case "$status" in
+              Succeeded) echo "MIGRATION_STATUS=$status" >> "$GITHUB_ENV"; exit 0 ;;
+              Failed|Stopped|Degraded) break ;;
+            esac
+            sleep 15
+          done
+          echo "MIGRATION_STATUS=${status:-unknown}" >> "$GITHUB_ENV"
+          echo "::error::Database update $execution ended $status: the backend was not changed."
+          exit 1
+
+      - name: Backend (ca-pos-prod-backend)
+        if: env.MODE == 'deploy'
+        run: |
+          revision=$(az containerapp update -g "$RG" -n "$APP" --container-name backend --image "$IMAGE" \
+            --query properties.latestRevisionName -o tsv)
+          echo "REVISION=$revision" >> "$GITHUB_ENV"
+          echo "Revision: $revision"
+          # The startup probe allows about 4 minutes.
+          for _ in $(seq 1 60); do
+            read -r running health <<< "$(az containerapp revision show -g "$RG" -n "$APP" --revision "$revision" \
+              --query "[properties.runningState, properties.healthState]" -o tsv | tr '\n' ' ')"
+            echo "  $running, $health"
+            if [ "$health" = Healthy ] && { [ "$running" = Running ] || [ "$running" = RunningAtMaxScale ]; }; then
+              exit 0
+            fi
+            [ "$running" = Failed ] && break
+            sleep 15
+          done
+          echo "::error::Revision $revision isn't running and healthy. Its logs: az containerapp logs show -g $RG -n $APP --revision $revision --container backend"
+          exit 1
+
+      - name: Provisioning job (caj-pos-prod-provision)
+        if: env.MODE == 'deploy'
+        run: az containerapp job update -g "$RG" -n "$PROVISION_JOB" --container-name provision --image "$IMAGE" -o none
+
+      # Through Front Door to the backend: the portal's /api/portal/me answers 401 when not signed in (the backend's own
+      # answer). /api/health/live is 404 there by design (AZ-1: only at the backend's own address, for the probes).
+      - name: Check through Front Door
+        if: env.MODE == 'deploy' && env.SKIP_SMOKE != 'true'
+        run: |
+          url="$SMOKE_BASE_URL/api/portal/me"
+          for _ in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$url" || true)
+            echo "  $url: $code"
+            if [ "$code" = 401 ]; then echo "SMOKE=401 from $url" >> "$GITHUB_ENV"; exit 0; fi
+            sleep 15
+          done
+          echo "SMOKE=failed ($code from $url)" >> "$GITHUB_ENV"
+          echo "::error::$url answered $code, not 401."
+          exit 1
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "$MODE" = build-only ]; then
+            smoke="not run (build-only)"
+          elif [ "$SKIP_SMOKE" = true ]; then
+            smoke="skipped"
+          else
+            smoke="${SMOKE:-not run}"
+          fi
+          {
+            echo "### Release ($MODE)"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Image | \`$IMAGE\` |"
+            echo "| Database update | ${MIGRATION:-not run} ${MIGRATION_STATUS:-} |"
+            echo "| Backend revision | ${REVISION:-not changed} |"
+            echo "| Check through Front Door | $smoke |"
+          } >> "$GITHUB_STEP_SUMMARY"
