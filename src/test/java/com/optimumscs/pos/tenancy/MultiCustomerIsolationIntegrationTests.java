@@ -33,6 +33,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -62,6 +63,8 @@ class MultiCustomerIsolationIntegrationTests extends MultiCustomerIntegrationTes
     private UserRepository users;
     @Autowired
     private EntityManager entityManager;
+    @Autowired
+    private Clock clock;
     @Autowired
     private PlatformTransactionManager transactionManager;
     @Autowired
@@ -166,8 +169,9 @@ class MultiCustomerIsolationIntegrationTests extends MultiCustomerIntegrationTes
     void requiresNew_adminAuthorization_consumesOnlyTheCurrentCustomersToken() {
         var alphaDb = fixture.direct("alpha");
         var adminId = alphaDb.queryForObject("INSERT INTO users (name, role) OUTPUT INSERTED.id VALUES (?, 'ADMIN')", Long.class, marker);
-        alphaDb.update("INSERT INTO authorization_tokens (token, admin_id, expires_at) VALUES (?, ?, DATEADD(hour, 1, SYSDATETIME()))",
-                marker, adminId);
+        // Expiry in the app clock's time, as AdminAuthorizationService writes it (not the database server's clock).
+        alphaDb.update("INSERT INTO authorization_tokens (token, admin_id, expires_at) VALUES (?, ?, ?)",
+                marker, adminId, LocalDateTime.now(clock).plusHours(1));
 
         assertThatThrownBy(() -> CustomerContext.runAs(bravo, () -> adminAuthorization.consumeToken(marker)))
                 .isInstanceOf(InvalidAuthorizationTokenException.class);

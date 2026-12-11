@@ -165,6 +165,9 @@ class O4OfflineSyncIntegrationTests {
         recipeRepository.deleteAll();
         componentCatalogRepository.deleteAll();
         movementRepository.deleteAll();
+        // Children first: goods received elsewhere still name ingredients.
+        jdbc.update("DELETE FROM [grv_lines]");
+        jdbc.update("DELETE FROM [grv]");
         ingredientRepository.deleteAll();
         LocationFixture.reset(jdbc); // T0-5c: default locations and assignments
         jdbc.update("DELETE FROM [accounts] WHERE [name] LIKE ?", PREFIX + "%");

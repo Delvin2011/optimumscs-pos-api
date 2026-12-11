@@ -30,10 +30,10 @@ public class MutableClock extends Clock {
         delegate = Clock.fixed(instant, delegate.getZone());
     }
 
-    /** Back to the real system clock, so a pinned instant can't leak into the next test class
+    /** Back to the real clock (in the same zone), so a pinned instant can't leak into the next test class
      * (the bean is shared across the cached Spring context). */
     public void reset() {
-        delegate = Clock.systemDefaultZone();
+        delegate = Clock.system(delegate.getZone());
     }
 
     @Override
