@@ -2,6 +2,9 @@ package com.optimumscs.pos.provisioning;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.LinkedList;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -24,6 +27,29 @@ class AzureSqlProvisioningTest {
         assertThat(ProvisioningWorker.elasticPool(false, "")).isNull();
         assertThatThrownBy(() -> ProvisioningWorker.elasticPool(true, null)).hasMessageContaining("PROVISIONING_ELASTIC_POOL must name");
         assertThatThrownBy(() -> ProvisioningWorker.elasticPool(false, "ep-pos-prod")).hasMessageContaining("isn't Azure SQL");
+    }
+
+    /*
+     * The wait for a new database. Azure SQL's visibility can't be reproduced locally: DB_ID and DATABASEPROPERTYEX return
+     * NULL for any database but the current one by engine design (not by permission), and every local image runs SQL
+     * Server's engine, where they answer for any name. Hence a scripted sys.databases here; the real check is Azure SQL.
+     */
+    @Test
+    void aDatabaseNotYetOnline_failsTheStage_afterTheAttempts() {
+        var pauses = new int[1];
+        assertThatThrownBy(() -> ProvisioningWorker.waitUntilOnline("pos_acme",
+                () -> new ProvisioningWorker.DatabaseState("CREATING", null), 3, () -> pauses[0]++))
+                .hasMessage("database pos_acme isn't online yet (CREATING); retry in a few minutes");
+        assertThat(pauses[0]).isEqualTo(2);
+    }
+
+    @Test
+    void aDatabaseVisibleOnlyAfterTheWait_isAdopted_withItsCollation() throws Exception {
+        var seen = new LinkedList<>(Arrays.asList(null, null, new ProvisioningWorker.DatabaseState("ONLINE", null),
+                new ProvisioningWorker.DatabaseState("ONLINE", "SQL_Latin1_General_CP1_CI_AS")));
+        assertThat(ProvisioningWorker.waitUntilOnline("pos_acme", seen::poll, 10, () -> { }))
+                .isEqualTo("SQL_Latin1_General_CP1_CI_AS");
+        assertThat(seen).isEmpty();
     }
 
     @Test
