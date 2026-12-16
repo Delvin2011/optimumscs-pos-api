@@ -143,7 +143,8 @@ resource frontendOrigin 'Microsoft.Cdn/profiles/originGroups/origins@2024-02-01'
   }
 }
 
-// Removes /api, as Caddy's handle_path does: /api/auth/login reaches the backend as /auth/login.
+// Removes /api, as Caddy's handle_path does: /api/auth/login reaches the backend as /auth/login. Production showed it
+// can fail to apply, so the backend strips /api itself as well (ProxyPrefixFilter); this rule is then a no-op extra.
 resource stripApi 'Microsoft.Cdn/profiles/ruleSets@2024-02-01' = {
   parent: profile
   name: 'stripapi${env}'
