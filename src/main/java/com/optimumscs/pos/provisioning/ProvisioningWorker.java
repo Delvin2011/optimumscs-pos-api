@@ -167,11 +167,14 @@ public final class ProvisioningWorker {
     private String database(Request request) throws SQLException {
         var name = databaseName(request.slug());
         try (var master = provisioner("master"); var st = master.createStatement()) {
-            boolean created;
-            try (var rs = st.executeQuery("SELECT CASE WHEN DB_ID(N'" + name + "') IS NULL THEN 1 ELSE 0 END")) {
-                rs.next();
-                created = rs.getInt(1) == 1;
-            }
+            // DB_ID and DATABASEPROPERTYEX answer only for the current database on Azure SQL (NULL for any other name);
+            // sys.databases in master lists every database, on both servers.
+            DatabaseLookup lookup = () -> {
+                try (var rs = st.executeQuery("SELECT state_desc, collation_name FROM sys.databases WHERE name = N'" + name + "'")) {
+                    return rs.next() ? new DatabaseState(rs.getString(1), rs.getString(2)) : null;
+                }
+            };
+            var created = lookup.get() == null;
             var pool = elasticPool(azureSql(master), settings.elasticPool());
             if (created) {
                 st.execute(createDatabase(name, settings.collation(), pool));
@@ -184,15 +187,53 @@ public final class ProvisioningWorker {
                     }
                 }
             }
-            try (var rs = st.executeQuery("SELECT CAST(DATABASEPROPERTYEX(N'" + name + "', 'Collation') AS nvarchar(128))")) {
-                rs.next();
-                var actual = rs.getString(1);
-                if (!settings.collation().equalsIgnoreCase(actual)) {
-                    throw new StageFailed("database " + name + " has the collation " + actual + ", not " + settings.collation());
-                }
+            // At most half the lease: a slow start fails this attempt (a Retry adopts the database) before another worker takes over.
+            var actual = waitUntilOnline(name, lookup, (int) Math.max(1, settings.lease().dividedBy(2).dividedBy(WAIT_EVERY)),
+                    () -> Thread.sleep(WAIT_EVERY.toMillis()));
+            if (!settings.collation().equalsIgnoreCase(actual)) {
+                throw new StageFailed("database " + name + " has the collation " + actual + ", not " + settings.collation());
             }
             return (created ? "created " : "unchanged: ") + name + (pool == null ? "" : " (elastic pool " + pool + ")");
         }
+    }
+
+    record DatabaseState(String state, String collation) {
+    }
+
+    @FunctionalInterface
+    interface DatabaseLookup {
+        DatabaseState get() throws SQLException;
+    }
+
+    @FunctionalInterface
+    interface Pause {
+        void run() throws InterruptedException;
+    }
+
+    static final Duration WAIT_EVERY = Duration.ofSeconds(2);
+
+    /**
+     * Azure SQL may list a new database before it is ONLINE, and its collation is NULL until it takes connections. Looks
+     * up to {@code attempts} times, pausing in between; returns the collation once the database is ONLINE with one.
+     */
+    static String waitUntilOnline(String name, DatabaseLookup lookup, int attempts, Pause pause) throws SQLException {
+        DatabaseState state = null;
+        for (int i = 0; i < attempts; i++) {
+            if (i > 0) {
+                try {
+                    pause.run();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            state = lookup.get();
+            if (state != null && "ONLINE".equals(state.state()) && state.collation() != null) {
+                return state.collation();
+            }
+        }
+        throw new StageFailed("database " + name + " isn't online yet (" + (state == null ? "not listed" : state.state())
+                + "); retry in a few minutes");
     }
 
     private String logins(Request request, List<String> secretValues) throws SQLException {
